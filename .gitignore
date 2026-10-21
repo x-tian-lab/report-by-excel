@@ -1,0 +1,37 @@
+﻿# ---- 私有配置与数据：绝对不要提交 ----
+config.yaml
+config.*.yaml
+!config.example.yaml
+*.local.yaml
+
+# 数据目录（模板、导出、归档、产出、日志、备份）
+data/
+输出/
+日志/
+日报/
+备份/
+logs/
+reports/
+backups/
+*.xlsx
+*.xls
+*.csv
+!tests/fixtures/*.example.csv
+
+# 运行产物
+alert.log
+*.log
+tests/sandbox/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
