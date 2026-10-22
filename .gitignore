@@ -1,7 +1,9 @@
 ﻿# ---- 私有配置与数据：绝对不要提交 ----
 config.yaml
 config.*.yaml
+!tests/fixtures/config.test.yaml
 !config.example.yaml
+!tests/fixtures/config.test.yaml
 *.local.yaml
 
 # 数据目录（模板、导出、归档、产出、日志、备份）

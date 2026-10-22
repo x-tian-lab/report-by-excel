@@ -1,6 +1,6 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""每日质检日报自动化 —— 单主控 (方案 D)
+"""按 Excel 模板汇总原始数据并生成日报 —— 单主控
 
 流程：
     原始文件 → Ingest 读取 → Clean 清洗/映射 → Aggregate 聚合
@@ -35,22 +35,45 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 # 模板里「原因分组」的默认标签；可在 config.yaml 的 excel.group_labels 覆盖
-DEFAULT_GROUP_LABELS = ("基建问题", "业务问题", "体验问题")
+DEFAULT_GROUP_LABELS: tuple[str, ...] = ()
 # 分组里没有对应原因行时，退到哪个子行
-DEFAULT_FALLBACK_CHILDREN = ("其他问题", "其他")
+DEFAULT_FALLBACK_CHILDREN = ("其他问题", "其他", "其他分类")
 # 模板里锚点行的默认标签（excel.labels 可覆盖）
 #   每个 key 是一个候选列表，任一条目命中即可；条目本身可以是字符串（子串匹配）
 #   或字符串列表（要求全部子串都出现）
 DEFAULT_LABELS = {
-    "date": [["最新质检", "日期"]],
-    "volume": ["质检通话量", "质检量"],
+    "date": [["日期"], ["date"]],
+    "volume": ["总量", "合计", "total"],
     "pass": ["通过"],
     "fail": ["不通过"],
-    "optimize": ["待优化"],
+    "optimize": ["待定", "待处理", "pending"],
 }
+
+# 展示用词：报告/告警里怎么称呼这些角色。换行业只改 report.roles
+DEFAULT_ROLES = {
+    "date": "数据日期",
+    "volume": "总量",
+    "pass": "通过",
+    "fail": "不通过",
+    "optimize": "待定",
+    "blank": "未处理",
+    "id": "记录ID",
+    "unit": "条",
+}
+
+
+def roles(cfg: dict) -> dict[str, str]:
+    """取展示用词：report.roles 覆盖默认值。"""
+    out = dict(DEFAULT_ROLES)
+    got = (cfg.get("report") or {}).get("roles") or {}
+    if isinstance(got, dict):
+        for k, v in got.items():
+            if v not in (None, ""):
+                out[str(k)] = str(v)
+    return out
 STD_KEYS = ("call_id", "task_desc", "task_type", "result", "category",
             "reason1", "reason2", "note", "review", "review_note", "date_col")
 BOX_WIDTH = 78
@@ -168,6 +191,65 @@ def _parse_node(tokens: list, i: int, indent: int):
     return _parse_map(tokens, i, indent)
 
 
+def dump_yaml_subset(data: Any, indent: int = 0, _sort: bool = False) -> str:
+    """把（我们只用的那部分）结构写成 YAML，供 --scan / --wizard 生成配置。
+
+    支持：map / list / 标量。列表里如果元素全是标量，写成 `- x`；
+    元素是 map 时写 `- key: v` 再缩进后续键。
+    """
+    pad = " " * indent
+    lines: list[str] = []
+
+    def scalar(v: Any) -> str:
+        if v is None:
+            return "null"
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return str(v)
+        s = str(v)
+        if s == "" or re.search(r"[:#\[\]{}&*!|>'\"%@`]", s) or s.strip() != s:
+            return "'" + s.replace("'", "''") + "'"
+        if s.lower() in ("true", "false", "null", "yes", "no", "on", "off"):
+            return f"'{s}'"
+        return s
+
+    if isinstance(data, dict):
+        items = sorted(data.items()) if _sort else data.items()
+        for k, v in items:
+            if isinstance(v, dict):
+                if not v:
+                    lines.append(f"{pad}{k}: {{}}")
+                else:
+                    lines.append(f"{pad}{k}:")
+                    lines.append(dump_yaml_subset(v, indent + 2, _sort))
+            elif isinstance(v, list):
+                if not v:
+                    lines.append(f"{pad}{k}: []")
+                else:
+                    lines.append(f"{pad}{k}:")
+                    lines.append(dump_yaml_subset(v, indent + 2, _sort))
+            else:
+                lines.append(f"{pad}{k}: {scalar(v)}")
+        return "\n".join(line for line in lines if line != "")
+    if isinstance(data, list):
+        for v in data:
+            if isinstance(v, dict):
+                sub = dump_yaml_subset(v, indent + 2, _sort).splitlines()
+                if not sub:
+                    continue
+                first = sub[0].lstrip()
+                lines.append(f"{pad}- {first}")
+                lines.extend(sub[1:])
+            elif isinstance(v, list):
+                inner = ", ".join(scalar(x) for x in v)
+                lines.append(f"{pad}- [{inner}]")
+            else:
+                lines.append(f"{pad}- {scalar(v)}")
+        return "\n".join(lines)
+    return f"{pad}{scalar(data)}"
+
+
 def parse_yaml_subset(text: str) -> dict:
     """内置的 YAML 子集解析器（无 PyYAML 时兜底）。
 
@@ -275,7 +357,7 @@ def human_delta(days: int) -> str:
 # =============================================================================
 @dataclass
 class Group:
-    """一个分组（基建问题 / 业务问题 / 体验问题）及其原因子行。"""
+    """一个原因分组（如「分类一」）及其子行。"""
 
     label: str
     row: int
@@ -311,9 +393,9 @@ class Layout:
             f"sheet={self.sheet} 项目列={len(self.project_cols)} "
             f"日期行={self.date_row} 量行={self.volume_row} "
             f"通过行={self.pass_row} 不通过行={self.fail_row} "
-            f"待优化行={self.optimize_row}\n"
+            f"待定行={self.optimize_row}\n"
             f"    不通过分组: {gtxt(self.fail_groups)}\n"
-            f"    待优化分组: {gtxt(self.opt_groups)}"
+            f"    待定分组: {gtxt(self.opt_groups)}"
         )
 
 
@@ -435,11 +517,11 @@ def resolve_layout(wb, cfg: dict) -> Layout:
             f"模板里找不到「{what}」这一行（excel.labels.{key} = {specs}），"
             f"请用 --init 生成配置或手工调整")
 
-    date_row = find("date", "最新质检的通话日期")
-    volume_row = find("volume", "质检通话量")
+    date_row = find("date", "数据日期行")
+    volume_row = find("volume", "总量行")
     pass_row = find("pass", "通过")
     fail_row = find("fail", "不通过")
-    optimize_row = find("optimize", "待优化")
+    optimize_row = find("optimize", "待定行")
 
     groups = _build_groups(ws, b_rows, ws.max_row, group_labels,
                            child_col, fallback_children)
@@ -447,7 +529,7 @@ def resolve_layout(wb, cfg: dict) -> Layout:
     opt_groups = [g for g in groups if g.row > optimize_row]
     if not fail_groups:
         raise ConfigError(
-            f"模板里没找到「不通过」和「待优化」之间的原因分组"
+            f"没找到原因分组：excel.group_labels={list(group_labels)} 在模板里没有对应行"
             f"（excel.group_labels = {list(group_labels)}）")
     return Layout(sheet=sheet, header_row=header_row, project_cols=project_cols,
                   date_row=date_row, volume_row=volume_row, pass_row=pass_row,
@@ -526,7 +608,7 @@ def read_source_file(path: Path, cfg: dict) -> tuple[pd.DataFrame, list[str]]:
         raw = _read_csv_raw(path)
         hdr = _detect_header_row(raw, wanted, scan)
         if hdr is None:
-            raise ValueError("CSV 找不到表头行（缺少「质检结果」或「任务说明」列）")
+            raise ValueError("CSV 找不到表头行：ingest.columns 里的结果列/说明列都没匹配上")
         raw.columns = _unique_columns([str(x) for x in raw.iloc[hdr]])
         frames.append(raw.iloc[hdr + 1:].reset_index(drop=True))
         used.append("csv")
@@ -553,7 +635,7 @@ def read_source_file(path: Path, cfg: dict) -> tuple[pd.DataFrame, list[str]]:
             # 必须显式释放：否则 Windows 上文件被占用，后续「移动到已处理」会 PermissionError
             xls.close()
     if not frames:
-        raise ValueError("文件里没有可识别的数据表（缺「质检结果」列）")
+        raise ValueError("文件里没有可识别的数据表：ingest.columns.result 一个都没匹配上")
     return pd.concat(frames, ignore_index=True, sort=False), used
 
 
@@ -576,7 +658,7 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
 # =============================================================================
 # 4. Clean：结果/项目/原因/日期标准化
 # =============================================================================
-RESULT_LABELS = {"pass": "通过", "fail": "不通过", "optimize": "待优化",
+RESULT_LABELS = {"pass": "通过", "fail": "不通过", "optimize": "待定",
                  "blank": "空白", "unknown": "未知"}
 
 
@@ -1063,7 +1145,7 @@ def write_workbook(aggs: dict[str, ProjectAgg], detail: pd.DataFrame, layout: La
         raise ConfigError(f"模板不存在: {template}")
     out_dir = paths["output_dir"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{cfg['report'].get('title', '质检日报')}_{stamp}.xlsx"
+    out_path = out_dir / f"{cfg['report'].get('title', '汇总日报')}_{stamp}.xlsx"
     if out_path.exists() and cfg["app"].get("backup_before_write", True):
         try:
             backup_file(out_path, paths["backup_dir"])
@@ -1181,7 +1263,7 @@ def run_qa(aggs: dict[str, ProjectAgg], layout: Layout, cfg: dict,
             if total != agg.n_rows:
                 errors.append(f"{agg.project}: 各状态之和 {total} != 总行数 {agg.n_rows}")
             if agg.n_unknown:
-                errors.append(f"{agg.project}: 有 {agg.n_unknown} 行质检结果无法识别")
+                errors.append(f"{agg.project}: 有 {agg.n_unknown} 行结果值无法识别")
 
     if qa.get("breakdown_sum_check", True):
         policy = str(cfg["ingest"].get("multi_value_policy", "split"))
@@ -1225,15 +1307,16 @@ def run_qa(aggs: dict[str, ProjectAgg], layout: Layout, cfg: dict,
                     f"{date.today():%Y-%m-%d}），阈值 {max_lag} 天")
 
     blank_total = sum(a.n_blank for a in aggs.values())
+    rl = roles(cfg)
     if blank_total:
         if exclude_blank:
             warnings.append(
-                f"质检通话量已排除 {blank_total} 条待质检/空白通话"
+                f"{rl['volume']}已排除 {blank_total} {rl['unit']}{rl['blank']}"
                 f"（错误率分母同样不含它们）")
         else:
             warnings.append(
-                f"质检通话量按「unique 通话ID」计，含 {blank_total} 条待质检/空白通话"
-                f"（错误率分母已包含这些）")
+                f"{rl['volume']}按「unique {rl['id']}」计，含 {blank_total} "
+                f"{rl['unit']}{rl['blank']}（错误率分母已包含这些）")
 
     required = qa.get("required_projects") or list(layout.project_cols.keys())
     present = {a.project for a in aggs.values() if a.n_rows > 0}
@@ -1252,9 +1335,9 @@ def run_qa(aggs: dict[str, ProjectAgg], layout: Layout, cfg: dict,
                 continue
             if agg.n_blank / agg.n_rows > float(limit):
                 warnings.append(
-                    f"{agg.project}: 空白/待质检 {agg.n_blank} 条，占 "
+                    f"{agg.project}: {rl['blank']} {agg.n_blank} {rl['unit']}，占 "
                     f"{agg.n_blank / agg.n_rows:.0%}，超过阈值 {float(limit):.0%}"
-                    f"（若这些是平台标「待质检」则正常；若为真空行说明导出不全）")
+                    f"（若这些确实是「{rl['blank']}」则正常；若是空行说明导出不全）")
     warnings.extend(date_notes)
     return {"errors": errors, "warnings": warnings}
 
@@ -1271,7 +1354,7 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
     stats = stats or {}
     ing = cfg["ingest"]
     exclude_blank = bool(ing.get("volume_exclude_blank", False))
-    title = cfg["report"].get("title", "质检日报")
+    title = cfg["report"].get("title", "汇总日报")
 
     live = [aggs[p] for p in layout.project_cols if aggs.get(p) and aggs[p].n_rows]
     total = sum(a.volume(exclude_blank) for a in live)
@@ -1293,17 +1376,19 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
         calls = sum(int(a.n_rows) for a in live)
 
     lines = [f"# {title} {now:%Y-%m-%d}", ""]
-    vol_label = "已扣待质检" if exclude_blank else "含待质检"
+    rl = roles(cfg)
+    unit = rl["unit"]
+    vol_label = f"已扣{rl['blank']}" if exclude_blank else f"含{rl['blank']}"
     lines += ["## 1. 总览", "",
               f"- 生成时间：{now:%Y-%m-%d %H:%M:%S}",
               f"- 数据来源文件：{len(sources)} 个",
               f"- 有数据的项目：{len(live)} / {len(layout.project_cols)}",
-              f"- 质检通话量（unique 通话ID，{vol_label}）：{total}",
-              f"- 通过：{passed}（{rate}）",
-              f"- 不通过：{failed}（{err_rate}）",
-              f"- 待优化：{optimized}",
-              f"- 其中待质检/空白：{sum(a.n_blank for a in live)}"
-              + ("（已计入质检通话量）" if not exclude_blank else "（未计入）"), ""]
+              f"- {rl['volume']}（unique {rl['id']}，{vol_label}）：{total}",
+              f"- {rl['pass']}：{passed}（{rate}）",
+              f"- {rl['fail']}：{failed}（{err_rate}）",
+              f"- {rl['optimize']}：{optimized}",
+              f"- 其中{rl['blank']}：{sum(a.n_blank for a in live)}"
+              + (f"（已计入{rl['volume']}）" if not exclude_blank else "（未计入）"), ""]
 
     # ---- 口径与指纹（口径变了数字就会变，所以必须留痕）----
     filter_label = {"latest": "每项目只取最新一天",
@@ -1311,18 +1396,20 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
                     "off": "不筛选（多天相加）"}.get(
         str(ing.get("date_filter", "latest")).lower(), str(ing.get("date_filter")))
     lines += ["## 2. 运行口径", "",
-              f"- 质检通话量：{vol_label}（通过 + 不通过 + 待优化）",
+              f"- {rl['volume']}：{vol_label}（{rl['pass']} + {rl['fail']} + "
+              f"{rl['optimize']}）",
               f"- 去重范围：{ing.get('dedupe_scope', 'file')}"
-              f"（file = 每个文件内折叠，同一通话不跨文件合并）",
+              f"（file = 每个文件内折叠，同一 {rl['id']} 不跨文件合并）",
               f"- 多标签：{ing.get('multi_value_policy', 'split')}"
               f"（split = 每个标签各计一次，细分原因会重复计数）",
               f"- 日期过滤：{filter_label}",
-              f"- 数据指纹：{len(sources)} 个文件 / 原始 {raw_rows} 行（消息级）"
-              f" / 统计 {calls} 条通话 / 明细 {stats.get('detail_rows', 0)} 行",
+              f"- 数据指纹：{len(sources)} 个文件 / 原始 {raw_rows} 行（源文件行级）"
+              f" / 统计 {calls} {unit} / 明细 {stats.get('detail_rows', 0)} 行",
               f"- 模板：`{tpl.name}`（最后修改 {tpl_mtime}）", ""]
 
     lines += ["## 3. 分项目", "",
-              "| 项目 | 质检量 | 通过 | 不通过 | 待优化 | 待质检 | 错误率 | 数据时间 | 来源 |",
+              f"| 项目 | {rl['volume']} | {rl['pass']} | {rl['fail']} | "
+              f"{rl['optimize']} | {rl['blank']} | 错误率 | {rl['date']} | 来源 |",
               "|---|---:|---:|---:|---:|---:|---:|---|---|"]
     for agg in live:
         volume = agg.volume(exclude_blank)
@@ -1361,8 +1448,8 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
                       f"所以可能大于上面的总量）。", ""])
 
     table(fail_totals, "无归因数据")
-    lines += ["## 5. 待优化原因 Top", ""]
-    table(opt_totals, "无待优化归因数据")
+    lines += [f"## 5. {rl['optimize']}原因 Top", ""]
+    table(opt_totals, "无归因数据")
 
     lines += ["## 6. QA 校验", ""]
     if qa_result["errors"]:
@@ -1493,10 +1580,10 @@ def process_files(files: list[Path], cfg: dict, paths: dict[str, Path],
         std, mapping = standardize(raw, cfg)
         mapping_report.update(mapping)
         if "result" not in mapping.values():
-            raise ValueError(f"{path.name}: 找不到「质检结果」列，实际列={list(raw.columns)[:12]}")
+            raise ValueError(f"{path.name}: 找不到结果列，实际列={list(raw.columns)[:12]}")
 
         result_of = build_result_mapper(cfg)
-        # 平台导出是「每行一条消息」，同一通话的多条消息重复带上质检结果。
+        # 源文件可能是「每行一条消息」，同一条记录的多行重复带同一个结果值。
         # 这里先按通话折叠，统计才不会被消息条数放大。
         ids = std["call_id"].map(lambda v: str(v).strip())
         per_call = std[ids != ""].drop_duplicates(subset=["call_id"], keep="first")
@@ -1518,7 +1605,7 @@ def process_files(files: list[Path], cfg: dict, paths: dict[str, Path],
     logging.info("[2/6] 清洗 + 项目/日期/原因映射 …")
     all_std = pd.concat(std_frames, ignore_index=True, sort=False)
 
-    # 丢掉「通话ID/任务说明/结果」全空的填充行（平台导出会在尾部补大量空行）
+    # 丢掉「记录ID/说明/结果」全空的填充行（导出常在尾部补大量空行）
     blank_mask = (
         all_std["call_id"].map(lambda v: not str(v).strip())
         & all_std["task_desc"].map(lambda v: not str(v).strip())
@@ -1531,7 +1618,7 @@ def process_files(files: list[Path], cfg: dict, paths: dict[str, Path],
 
     # 同一通话的多条消息折叠成一条。
     # dedupe_scope=file：只在文件内部折叠，跨文件不合并 —— 平台按任务统计，
-    #   同一通话被两个任务质检过就算两条质检记录（安骏 20+60+20=100 就是这个口径）。
+    #   同一条记录被两个任务各处理一次就算两条记录（按文件去重才与平台一致）。
     # dedupe_scope=global：全局只算一次。
     before = len(all_std)
     ids = all_std["call_id"].map(lambda v: str(v).strip())
@@ -1545,7 +1632,7 @@ def process_files(files: list[Path], cfg: dict, paths: dict[str, Path],
     dup_count = before - len(all_std)
     if dup_count:
         logging.info("折叠 %d 行重复（平台导出每行一条消息，同一通话的多条消息重复带"
-                     "质检结果；去重范围=%s）", dup_count, scope)
+                     "结果值；去重范围=%s）", dup_count, scope)
     all_std = all_std.drop(columns=["_src"])
 
     # 只保留每个项目最新一天的数据（防止昨天的导出混进今天）
@@ -1848,7 +1935,15 @@ def main(argv: list[str] | None = None) -> int:
                              "模板改了要重出报告时用，不会移动源文件")
     parser.add_argument("--inspect", help="只体检指定文件，不写任何东西")
     parser.add_argument("--init", metavar="模板.xlsx",
-                        help="读取一个 Excel 模板，生成 config.yaml 草稿（适配新项目用）")
+                        help="读取一个 Excel 模板，生成 config.yaml 草稿（= 不带样本的 --scan）")
+    parser.add_argument("--scan", metavar="模板.xlsx",
+                        help="自助扫描：读模板 + 样本数据，自动生成配置（推荐）")
+    parser.add_argument("--samples", metavar="目录",
+                        help="--scan 用的样本数据目录（放几个真实导出文件）")
+    parser.add_argument("--wizard", nargs="?", const="", metavar="模板.xlsx",
+                        help="人工自助：自动推断打底，只把不确定的点逐个问你")
+    parser.add_argument("--answers", metavar="答案.json",
+                        help="配合 --wizard 的非交互答案（便于自动化/复现）")
     parser.add_argument("--remap", nargs="?", const="", metavar="源文件目录",
                         help="扫描源文件的「任务家族」vs 模板表头，找出改名后对不上的列"
                              "（默认扫 paths.download_dir）")
@@ -1865,6 +1960,26 @@ def main(argv: list[str] | None = None) -> int:
         from .wizard import init_config
 
         return init_config(Path(args.init), Path(args.config))
+
+    if args.scan is not None or args.wizard is not None:
+        from . import wizard as wz
+
+        tpl_arg = (args.scan or args.wizard or "").strip().strip('"')
+        if not tpl_arg:
+            try:
+                tpl_arg = input("模板文件路径: ").strip().strip('"')
+            except EOFError:
+                tpl_arg = ""
+        if not tpl_arg:
+            print("!! 需要模板路径，例如： python main.py --scan 模板.xlsx --samples 导出目录")
+            return 2
+        answers = wz.load_answers(Path(args.answers)) if args.answers else None
+        interactive = (args.wizard is not None) and not answers
+        return wz.scan(Path(tpl_arg),
+                       Path(args.samples) if args.samples else None,
+                       Path(args.config),
+                       interactive=interactive,
+                       answers=answers)
 
     project_root = Path(__file__).resolve().parent.parent
     config_path = Path(args.config)

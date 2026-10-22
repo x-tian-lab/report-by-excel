@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""家族快照测试：确保「任务说明里的项目名」都还能落到正确的模板列。
+"""任务家族快照测试：确保「记录说明里的项目名」都还能落到正确的模板列。
 
 覆盖两类回归：
   1. 改了 project.rules 之后，某族任务不再落到预期的列（模板改名/规则顺序变了）
-  2. 分类/原因的多标签书写顺序会影响计数（曾经 ASR 被塞进「其他问题」）
+  2. 分类/原因的多标签书写顺序会影响计数（曾经某个原因被塞进「其他」）
 
 跑：
     python tests/test_families.py
@@ -22,11 +22,10 @@ import excelreport.engine as eng  # noqa: E402
 
 
 def load_cfg():
-    for name in ("config.yaml", "config.example.yaml"):
-        p = ROOT / name
-        if p.exists():
-            return eng.load_config(p), name
-    raise SystemExit("找不到 config.yaml / config.example.yaml")
+    p = ROOT / "tests" / "fixtures" / "config.test.yaml"
+    if not p.exists():
+        raise SystemExit(f"找不到测试配置: {p}")
+    return eng.load_config(p), str(p.relative_to(ROOT))
 
 
 def main() -> int:
@@ -38,7 +37,7 @@ def main() -> int:
     fails: list[str] = []
     print(f"用 {cfg_name} 校验 {len(families)} 个任务家族\n")
     for fam, expected in families.items():
-        desc = f"【{fam}】错误率质检_通话日期261020"
+        desc = f"【{fam}】_日期261020"
         got, _ = resolve({"task_desc": desc, "task_type": ""})
         ok = got == expected
         print(f"  [{'OK' if ok else 'FAIL'}] {fam:<30} → {got}"
@@ -49,20 +48,23 @@ def main() -> int:
     # --- 原因落位：顺序无关 + 多分组重复计数 ---
     print("\n原因落位（构建最小模板行组，验证顺序无关）")
     groups = [
-        eng.Group(label="基建问题", row=10, children={"ASR问题": 11, "打断问题": 15,
-                                                   "其他问题": 17}, fallback_row=17),
-        eng.Group(label="业务问题", row=18, children={"Prompt与模板问题": 19, "其他问题": 22},
+        eng.Group(label="分类一", row=10, children={"原因甲": 11, "原因乙": 12,
+                                                   "原因丙": 13, "原因丁": 14,
+                                                   "原因戊": 15, "原因己": 16,
+                                                   "其他": 17}, fallback_row=17),
+        eng.Group(label="分类二", row=18, children={"原因庚": 19, "原因辛": 20,
+                                                   "原因壬": 21, "其他": 22},
                   fallback_row=22),
     ]
     cases = [
-        ("业务问题", "Prompt与模板问题,ASR问题", 2,
-         {("业务问题", "Prompt与模板问题"), ("基建问题", "ASR问题")}),
-        ("业务问题", "ASR问题,Prompt与模板问题", 2,
-         {("业务问题", "Prompt与模板问题"), ("基建问题", "ASR问题")}),
-        ("基建问题,业务问题", "其他问题", 2,
-         {("基建问题", "其他问题"), ("业务问题", "其他问题")}),
-        ("业务问题", "其他问题", 1, {("业务问题", "其他问题")}),
-        ("基建问题", "打断问题", 1, {("基建问题", "打断问题")}),
+        ("分类二", "原因庚,原因甲", 2,
+         {("分类二", "原因庚"), ("分类一", "原因甲")}),
+        ("分类二", "原因甲,原因庚", 2,
+         {("分类二", "原因庚"), ("分类一", "原因甲")}),
+        ("分类一,分类二", "其他", 2,
+         {("分类一", "其他"), ("分类二", "其他")}),
+        ("分类二", "其他", 1, {("分类二", "其他")}),
+        ("分类一", "原因乙", 1, {("分类一", "原因乙")}),
     ]
     for cats, rsns, want_n, want_set in cases:
         got = eng.resolve_reason_targets(groups, eng.split_multi(cats),

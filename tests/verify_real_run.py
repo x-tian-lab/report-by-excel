@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""核对真实跑批产出的 Excel：输入区、原因小计、公式、明细行数。
+"""核对跑批产出的 Excel：输入区、原因小计、公式、明细行数。
 
 不写死列号/行号：项目列、锚点行、总计列都按模板结构自动识别，
 所以模板加列、加减原因行都不会让这个核对脚本误报。
 
 用法：
-    python tests/verify_real_run.py "质检日报_20261020.xlsx" [config.yaml]
+    python tests/verify_real_run.py "汇总日报_20261020.xlsx" [config.yaml]
 """
 
 import sys
@@ -22,29 +22,32 @@ from formula_eval import evaluate_safe  # noqa: E402
 import excelreport.engine as eng  # noqa: E402
 
 # ---------------------------------------------------------------- 找文件
+CFG_PATH = Path(sys.argv[2]) if len(sys.argv) > 2 else (HERE / "fixtures" / "config.test.yaml")
+print("使用配置:", CFG_PATH)
+cfg = eng.load_config(CFG_PATH)
+paths = eng.resolve_paths(cfg, CFG_PATH.resolve().parent)
+TITLE = str(cfg["report"].get("title", "汇总日报"))
+
 if len(sys.argv) > 1:
     OUT = Path(sys.argv[1])
     if OUT.is_dir():
-        cands = sorted([p for p in OUT.glob("质检日报_*.xlsx")
+        cands = sorted([p for p in OUT.glob(f"{TITLE}_*.xlsx")
                         if not p.name.startswith("~$")],
                        key=lambda p: p.stat().st_mtime, reverse=True)
         if not cands:
-            raise SystemExit(f"{OUT} 里没有 质检日报_*.xlsx")
+            raise SystemExit(f"{OUT} 里没有 {TITLE}_*.xlsx")
         OUT = cands[0]
 else:
-    cands = sorted([p for p in (ROOT / "输出").glob("质检日报_*.xlsx")
+    cands = sorted([p for p in paths["output_dir"].glob(f"{TITLE}_*.xlsx")
                     if not p.name.startswith("~$")],
                    key=lambda p: p.stat().st_mtime, reverse=True)
     if not cands:
-        raise SystemExit("用法: python tests/verify_real_run.py <质检日报_*.xlsx>")
+        raise SystemExit(f"用法: python tests/verify_real_run.py <{TITLE}_*.xlsx>")
     OUT = cands[0]
 
-CFG_PATH = Path(sys.argv[2]) if len(sys.argv) > 2 else (ROOT / "config.yaml")
 print("核对文件:", OUT)
-print("使用配置:", CFG_PATH)
 
 wb = load_workbook(OUT, data_only=False)
-cfg = eng.load_config(CFG_PATH)
 lay = eng.resolve_layout(wb, cfg)
 ws = wb[lay.sheet]
 projects = lay.project_cols
@@ -96,12 +99,12 @@ for name, col in projects.items():
                              for g in lay.fail_groups)))
     sub_opt = int(round(sum(evaluate_safe(ws, ws.cell(g.row, col).value) or 0
                             for g in lay.opt_groups)))
-    print(f"{name:<26} 量={vol:>4} 通过={pas:>4} 不通过={fai:>3} 待优化={opt:>3} "
+    print(f"{name:<26} 总量={vol:>4} 通过={pas:>4} 不通过={fai:>3} 待定={opt:>3} "
           f"日期={date_cell!r}")
-    check_true(f"{name} 质检量 ≥ 通过+不通过+待优化", vol >= pas + fai + opt,
+    check_true(f"{name} 总量 ≥ 通过+不通过+待定", vol >= pas + fai + opt,
                f"{vol} vs {pas + fai + opt}")
     check_true(f"{name} 不通过小计 ≥ 不通过", sub_fail >= fai, f"{sub_fail} vs {fai}")
-    check_true(f"{name} 待优化小计 ≥ 待优化", sub_opt >= opt, f"{sub_opt} vs {opt}")
+    check_true(f"{name} 待定小计 ≥ 待定", sub_opt >= opt, f"{sub_opt} vs {opt}")
     if vol:
         ok = isinstance(date_cell, str) and date_cell == "N/A" or (
             isinstance(date_cell, str)
@@ -117,25 +120,14 @@ for name, col in projects.items():
     blank_tot += vol - (pas + fai + opt)
 
 print("\n=== 合计 ===")
-print(f"质检量={vol_tot} 通过={pas_tot} 不通过={fail_tot} 待优化={opt_tot} "
-      f"待质检(差额)={blank_tot}")
-
-# 10.19 那批验证过的口径断言（换日期不生效）
-if "20261019" in OUT.stem:
-    if projects.get("安骏呼入"):
-        check("安骏 质检通话量 = 100（按文件去重）",
-              ws.cell(lay.volume_row, projects["安骏呼入"]).value, 100)
-    if projects.get("新石器外呼"):
-        check("新石器 质检通话量 = 40（222-182 已扣待质检）",
-              ws.cell(lay.volume_row, projects["新石器外呼"]).value, 40)
-else:
-    print(f"  (跳过 10.19 专属断言；当前文件 {OUT.stem})")
+print(f"总量={vol_tot} 通过={pas_tot} 不通过={fail_tot} 待定={opt_tot} "
+      f"空白(差额)={blank_tot}")
 
 print(f"\n=== 公式求值（独立计算，总计列 {TC}） ===")
 for label, row, want in (("总量合计", lay.volume_row, vol_tot),
                          ("通过合计", lay.pass_row, pas_tot),
                          ("不通过合计", lay.fail_row, fail_tot),
-                         ("待优化合计", lay.optimize_row, opt_tot)):
+                         ("待定合计", lay.optimize_row, opt_tot)):
     ref = f"{TC}{row}"
     got = evaluate_safe(ws, ws[ref].value)
     ok = got is not None and abs(float(got) - float(want)) < 1e-9
@@ -162,11 +154,11 @@ if ds_name in wb.sheetnames:
             if ds.cell(r, 1).value not in (None, "")]
     results = [ds.cell(r, 3).value for r in rows]
     print(f"  明细行数={len(rows)}  不通过={results.count('不通过')}  "
-          f"待优化={results.count('待优化')}")
-    check("明细行数 == 不通过+待优化", len(rows), fail_tot + opt_tot)
+          f"待定={results.count('待定')}")
+    check("明细行数 == 不通过+待定", len(rows), fail_tot + opt_tot)
     check("明细不通过数", results.count("不通过"), fail_tot)
-    check("明细待优化数", results.count("待优化"), opt_tot)
-    check("明细表头保持", ds.cell(1, 1).value, "通话ID")
+    check("明细待定数", results.count("待定"), opt_tot)
+    check("明细表头保持", ds.cell(1, 1).value, "记录ID")
 check("重算标记 fullCalcOnLoad", bool(getattr(wb.calculation, "fullCalcOnLoad", False)), True)
 
 print("\n" + "=" * 60)
