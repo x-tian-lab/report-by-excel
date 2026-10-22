@@ -701,6 +701,30 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
         if info and info["column"] not in mapping:
             mapping[info["column"]] = key
 
+    # 实体键应当接近唯一。字段字典可能按「*id」形态选中了 Product ID 这种
+    # 大量重复的列，去重时会把真实记录吞掉 —— 这里按实际唯一度重新挑一次。
+    cur = next((c for c, r in mapping.items() if r == "call_id"), None)
+    if cur is not None and len(df):
+        def _uniq(col: str) -> float:
+            try:
+                return float(df[col].nunique(dropna=True)) / max(len(df), 1)
+            except Exception:
+                return 0.0
+
+        if _uniq(cur) < 0.9:
+            from .fields import FIELD_ALIASES, FIELD_PATTERNS, normalize_column
+            keys = {normalize_column(a) for a in FIELD_ALIASES.get("call_id", [])}
+            rxs = [re.compile(p) for p in FIELD_PATTERNS.get("call_id", [])]
+            cands = [c for c in df.columns
+                     if (lambda n: n in keys or any(r.search(n) for r in rxs))(
+                         normalize_column(c))]
+            alt = max(cands, key=_uniq, default=None)
+            if alt and alt != cur and _uniq(alt) > _uniq(cur):
+                logging.info("      实体键改用更唯一的列: %s（唯一度 %.0f%% → %.0f%%）",
+                             alt, _uniq(cur) * 100, _uniq(alt) * 100)
+                mapping.pop(cur, None)
+                mapping[alt] = "call_id"
+
     out = pd.DataFrame(index=df.index)
     for src, dst in mapping.items():
         out[dst] = df[src]
@@ -2001,6 +2025,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remap", nargs="?", const="", metavar="源文件目录",
                         help="扫描源文件的「任务家族」vs 模板表头，找出改名后对不上的列"
                              "（默认扫 paths.download_dir）")
+    parser.add_argument("--case-summary", nargs="?", const="", metavar="目录/文件",
+                        help="扫描今天的任务记录，输出「每日case总结」纯文本（不写 Excel）")
+    parser.add_argument("--summary-out", metavar="目录",
+                        help="--case-summary 的输出目录（默认读 config.case_summary）")
     parser.add_argument("--check", action="store_true",
                         help="只校验配置和模板结构，不处理数据")
     parser.add_argument("--dry-run", action="store_true", help="只计算，不写 Excel/报告/移动")
@@ -2043,6 +2071,18 @@ def main(argv: list[str] | None = None) -> int:
     cfg["_config_path"] = str(config_path)
     base = config_path.resolve().parent
     paths = resolve_paths(cfg, base)
+
+    stamp = args.date or f"{datetime.now():%Y%m%d}"
+
+    # case 总结不依赖 Excel 模板，也不写日志目录，先跑，避免桌面目录无权限时被日志拦住
+    if args.case_summary is not None:
+        from .case_summary import run_case_summary
+
+        source = Path(args.case_summary) if args.case_summary else paths["download_dir"]
+        files = [Path(f).resolve() for f in args.file] if args.file else None
+        out_dir = Path(args.summary_out) if args.summary_out else None
+        return run_case_summary(source, cfg, stamp, out_dir=out_dir, files=files)
+
     setup_logging(paths["log_dir"])
     logging.info("=== %s v%s 启动 ===", "excel-template-report", VERSION)
     logging.info("配置: %s", config_path)
@@ -2071,8 +2111,6 @@ def main(argv: list[str] | None = None) -> int:
         src = Path(args.remap) if args.remap else paths["download_dir"]
         print(f"扫描目录: {src}")
         return remap_report(cfg, layout, src)
-
-    stamp = args.date or f"{datetime.now():%Y%m%d}"
 
     if args.inspect:
         inspect_file(Path(args.inspect), cfg, layout)

@@ -218,7 +218,9 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
                 if original in used or len(normed) < 3:
                     continue
                 for alias, a_norm in pairs:
-                    if len(a_norm) < 3:
+                    # 列名侧仍要求 >=3，别名侧放宽到 2：
+                    # 「项目」这种两字别名要能命中「所属项目」
+                    if len(a_norm) < 2:
                         continue
                     if a_norm == normed:
                         score = 1.0

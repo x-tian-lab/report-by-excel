@@ -126,7 +126,11 @@ def generate(arch: Archetype, n_rows: int, seed: int, project: str) -> list[dict
                    "ddate": d.strftime("%Y%m%d"), "qtrs": rnd.choice([0, 1, 4]),
                    "uom": "USD", "value": rnd.randrange(1000, 10_000_000)}
         elif arch.name == "ai4i":
-            row = {"UDI": f"{seed}-{i}", "Product ID": f"M{rnd.randrange(10000, 30000)}",
+            # 真实 AI4I 只有少数几种产品型号（不是每行唯一），
+            # 这样才能暴露「把非唯一列当实体键」的问题
+            row = {"UDI": f"{seed}-{i}",
+                   "Product ID": rnd.choice(["M14855", "M14933", "M14948",
+                                             "M14963", "M14979", "M15003"]),
                    "Type": rnd.choice(list("LMH")),
                    "Air temperature [K]": round(rnd.uniform(295, 305), 1),
                    "Process temperature [K]": round(rnd.uniform(305, 315), 1),
