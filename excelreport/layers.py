@@ -164,6 +164,11 @@ def check_contracts(silver: SilverTable, batch: BronzeBatch) -> list[CheckResult
     out.append(CheckResult(
         name="silver.not_empty", severity="error", passed=silver.rows > 0,
         message="清洗后没有剩余数据"))
+    no_key = "call_id" not in (silver.mapping or {}).values()
+    out.append(CheckResult(
+        name="silver.entity_key_present", severity="warn",
+        passed=not no_key,
+        message=("没有认出唯一键列，重复行无法去重，计数可能被放大" if no_key else "")))
     out.append(CheckResult(
         name="silver.files_match_contract", severity="warn",
         passed=not silver.rejected,

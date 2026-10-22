@@ -315,7 +315,10 @@ def norm(text: Any) -> str:
     Fully Paid / fully paid。之前只去空格不折大小写，导致这类数据整列被判成
     「无法识别」（基准测试在 1000 个数据集上把这个问题放大了出来）。
     """
-    s = re.sub(r"\s+", "", str(text if text is not None else ""))
+    import unicodedata
+
+    s = unicodedata.normalize("NFKC", str(text if text is not None else ""))
+    s = re.sub(r"\s+", "", s)
     return s.casefold()
 
 
@@ -583,10 +586,22 @@ def _unique_columns(names: list[str]) -> list[str]:
 
 def _detect_header_row(raw: pd.DataFrame, wanted: set[str], scan: int) -> int | None:
     for i in range(min(len(raw), scan)):
-        vals = {norm(x) for x in raw.iloc[i].tolist() if x is not None and str(x).strip()}
-        if vals & wanted:
-            return i
+        vals = [norm(x) for x in raw.iloc[i].tolist()
+                if x is not None and str(x).strip()]
+        for v in vals:
+            if v in wanted:
+                return i
+            # 子串也算：数据源把「结果」写成「结果状态」时仍要能认出表头
+            if len(v) >= 2 and any(w and (w in v or v in w) for w in wanted if len(w) >= 2):
+                return i
     return None
+
+
+def _csv_width(line: str) -> int:
+    """粗算一行有几个字段（逗号数 + 1，忽略空行）。"""
+    if not line.strip():
+        return 0
+    return line.count(",") + 1
 
 
 def _read_csv_raw(path: Path) -> pd.DataFrame:
@@ -599,14 +614,36 @@ def _read_csv_raw(path: Path) -> pd.DataFrame:
             last = e
         except pd.errors.EmptyDataError:
             raise ValueError("CSV 是空文件")
+        except pd.errors.ParserError:
+            # 导出文件常带标题行/小计行，列数不齐会让 C 解析器直接失败。
+            # 手工找数据区起点：取「字段数众数」的第一行，前面的一律当标题跳过。
+            try:
+                lines = path.read_text(encoding=enc, errors="replace").splitlines()
+                widths = [_csv_width(ln) for ln in lines]
+                real = [w for w in widths if w > 1]
+                if not real:
+                    raise ValueError("CSV 看起来没有多列数据")
+                modal = max(set(real), key=real.count)
+                skip = next((i for i, w in enumerate(widths) if w == modal), 0)
+                return pd.read_csv(path, header=None, dtype=str,
+                                   keep_default_na=False, encoding=enc,
+                                   skiprows=skip, engine="python",
+                                   on_bad_lines="skip")
+            except UnicodeDecodeError as e:
+                last = e
     raise ValueError(f"CSV 编码无法识别: {last}")
 
 
 def read_source_file(path: Path, cfg: dict) -> tuple[pd.DataFrame, list[str]]:
     """读入一个原始文件，返回（带表头的原始 DataFrame，用到的 sheet 名）。"""
     scan = int(cfg["ingest"].get("header_scan_rows", 8))
+    from .fields import FIELD_ALIASES
+
+    # 表头识别不只看 config 候选，也要看字段字典的别名 ——
+    # 否则数据源把「结果」写成「结果状态」时，整个文件会被判为无法识别。
     wanted = {norm(x) for x in
-              _col_candidates(cfg, "result") + _col_candidates(cfg, "task_desc")}
+              _col_candidates(cfg, "result") + _col_candidates(cfg, "task_desc")
+              + FIELD_ALIASES.get("result", []) + FIELD_ALIASES.get("task_desc", [])}
     frames: list[pd.DataFrame] = []
     used: list[str] = []
 
