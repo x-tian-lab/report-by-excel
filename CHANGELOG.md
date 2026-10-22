@@ -1,5 +1,35 @@
 # 变更记录
 
+## v3.0.0 — 2026-10-22
+
+### 项目级重构：把「一个引擎」拆成 bronze → silver → gold 分层流水线
+
+不再把取数、清洗、聚合、写表、校验混在一个 `engine.py` 里。参照
+[Databricks 的 medallion 架构](https://docs.databricks.com/aws/en/lakehouse/medallion)、
+[Kedro 的 Data Catalog](https://docs.kedro.org/en/stable/catalog-data/data_catalog/)、
+[dbt MetricFlow 的度量](https://docs.getdbt.com/reference/metric-properties)、
+[Great Expectations / Soda 的校验分级](https://docs.soda.io/soda-documentation/soda-v3/sodacl-reference/user-defined)：
+
+| 新增模块 | 职责 |
+|---|---|
+| `contracts.py` | 层间数据契约：`SourceFile` / `BronzeBatch` / `SilverTable` / `GoldCube` / `CheckResult` / `RunManifest` |
+| `catalog.py` | 数据集注册表：`sources:` 声明多个异构数据源，按文件名解析，列名别名只写差异 |
+| `layers.py` | `ingest`（bronze）/ `clean`（silver）/ `model`（gold）/ `check_*`（具名校验 + severity） |
+| `pipeline.py` | 编排 6 个阶段，写血缘清单，`engine.process_files` 已退化为薄委托 |
+
+- **bronze** 只入不改：保留原始行、加 `_source` / `_row_no`、记 sha256 与修改时间
+- **silver** 逐步记账：丢空行 / 去重 / 日期过滤各丢了多少，能对上总数（`extract.rows_match_bronze`）
+- **gold** 维度建模 + 度量；输出前先跑具名校验，`error` 阻断、`warn` 提示
+- **血缘清单** `日报/<stamp>/run-<run_id>.json`：配置指纹、模板指纹、每个输入文件的 sha256、
+  各阶段耗时、计数、校验结果、产出路径 —— 任何一版数字都能追溯到「用了什么」
+- 新增 `tests/test_pipeline.py`：7 项契约断言 + 计数守恒 + 清单字段 + severity
+- 新增 `docs/architecture.md`：分层说明、职责边界、与公开架构的对应、迁移现状
+
+### 兼容性
+
+- CLI、配置、产出文件格式不变；`engine.py` 的算子仍在原地（下一步按层搬进适配器）
+- 你现有的 `config.yaml` 不需要改（`sources` 可缺省）
+
 ## v2.3.0 — 2026-10-22
 
 ### 度量（measure）：从「只会计数」到可配聚合

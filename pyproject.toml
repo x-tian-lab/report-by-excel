@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "report-by-excel"
-version = "2.3.0"
+version = "3.0.0"
 description = "按 Excel 模板自动汇总原始数据、填表并生成日报（模板可配置，换模板不改代码）"
 readme = "README.md"
 requires-python = ">=3.10"

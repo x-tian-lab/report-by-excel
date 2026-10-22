@@ -214,13 +214,19 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ```
 .
-├─ main.py                 # 兼容入口（run.bat 也走这里）
+├─ main.py                    # 兼容入口
 ├─ excelreport/
-│  ├─ engine.py            # 取数 → 对齐 → 量化 → 写表 → 日报 → QA → 归档
-│  └─ wizard.py            # --scan / --wizard / --remap / --init
-├─ config.example.yaml     # 完整配置示例（中性示例域，可直接跑通）
-├─ tests/                  # 自检、家族快照、公式求值器、产出核对
-├─ run.bat / run.ps1       # Windows 双击运行（含预检与进度提示）
+│  ├─ contracts.py            # 层间数据契约（Bronze/Silver/Gold/Manifest）
+│  ├─ catalog.py              # 数据集注册表（sources 配置）
+│  ├─ fields.py               # 字段字典（列名归一化 + 四轮匹配）
+│  ├─ layers.py               # bronze / silver / gold 三层 + 具名校验
+│  ├─ pipeline.py             # 编排 6 阶段 + 血缘清单
+│  ├─ engine.py               # 底层算子与输出适配（待按层迁移）
+│  └─ wizard.py               # --scan / --wizard / --remap / --init
+├─ config.example.yaml        # 完整配置示例（含 sources 注册表）
+├─ docs/architecture.md       # 分层设计与公开架构对照
+├─ tests/                     # 契约、字段、度量、家族快照、全流程
+├─ run.bat / run.ps1          # Windows 双击运行
 └─ requirements.txt
 ```
 

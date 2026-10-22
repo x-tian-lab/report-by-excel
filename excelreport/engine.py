@@ -35,7 +35,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string
 
-VERSION = "2.3.0"
+VERSION = "3.0.0"
 
 # 模板里「原因分组」的默认标签；可在 config.yaml 的 excel.group_labels 覆盖
 DEFAULT_GROUP_LABELS: tuple[str, ...] = ()
@@ -1696,166 +1696,11 @@ def _prepare_detail(std: pd.DataFrame, cfg: dict, layout: Layout) -> pd.DataFram
 def process_files(files: list[Path], cfg: dict, paths: dict[str, Path],
                   layout: Layout, stamp: str, dry_run: bool = False,
                   do_move: bool = True) -> dict:
-    """把一批文件当成同一天的数据一起处理。"""
-    t0 = time.time()
-    total_files = len(files)
-    std_frames: list[pd.DataFrame] = []
-    sources: list[dict] = []
-    unknowns: list[str] = []
-    mapping_report: dict[str, str] = {}
-    stats: dict = {}
-    newest_mtime: date | None = None
+    """薄委托：真正的分层编排在 pipeline.run_batch（bronze→silver→gold→checks→输出）。"""
+    from .pipeline import run_batch
 
-    logging.info("[1/6] 读取源文件（共 %d 个）…", total_files)
-    for idx, path in enumerate(files, 1):
-        logging.info("      (%d/%d) %s", idx, total_files, path.name)
-        raw, used = read_source_file(path, cfg)
-        std, mapping = standardize(raw, cfg)
-        mapping_report.update(mapping)
-        if "result" not in mapping.values():
-            raise ValueError(f"{path.name}: 找不到结果列，实际列={list(raw.columns)[:12]}")
-
-        result_of = build_result_mapper(cfg)
-        # 源文件可能是「每行一条消息」，同一条记录的多行重复带同一个结果值。
-        # 这里先按通话折叠，统计才不会被消息条数放大。
-        ids = std["call_id"].map(lambda v: str(v).strip())
-        per_call = std[ids != ""].drop_duplicates(subset=["call_id"], keep="first")
-        dist = per_call["result"].map(result_of).value_counts().to_dict()
-        sources.append({
-            "file": path.name,
-            "rows": len(std),
-            "calls": len(per_call),
-            "detail": int(dist.get("fail", 0) + dist.get("optimize", 0)),
-            "dist": ", ".join(f"{RESULT_LABELS.get(k, k)}={v}"
-                              for k, v in sorted(dist.items())),
-            "_path": path,
-        })
-        mtime = datetime.fromtimestamp(path.stat().st_mtime).date()
-        newest_mtime = mtime if newest_mtime is None else max(newest_mtime, mtime)
-        std["_src"] = path.name
-        std_frames.append(std)
-
-    logging.info("[2/6] 清洗 + 项目/日期/原因映射 …")
-    all_std = pd.concat(std_frames, ignore_index=True, sort=False)
-
-    # 丢掉「记录ID/说明/结果」全空的填充行（导出常在尾部补大量空行）
-    blank_mask = (
-        all_std["call_id"].map(lambda v: not str(v).strip())
-        & all_std["task_desc"].map(lambda v: not str(v).strip())
-        & all_std["result"].map(lambda v: not str(v).strip())
-    )
-    dropped = int(blank_mask.sum())
-    all_std = all_std[~blank_mask].reset_index(drop=True)
-    if dropped:
-        logging.info("丢弃 %d 行全空填充行", dropped)
-
-    # 同一通话的多条消息折叠成一条。
-    # dedupe_scope=file：只在文件内部折叠，跨文件不合并 —— 平台按任务统计，
-    #   同一条记录被两个任务各处理一次就算两条记录（按文件去重才与平台一致）。
-    # dedupe_scope=global：全局只算一次。
-    before = len(all_std)
-    ids = all_std["call_id"].map(lambda v: str(v).strip())
-    scope = str(cfg["ingest"].get("dedupe_scope", "file")).lower()
-    subset = ["call_id", "_src"] if scope == "file" else ["call_id"]
-    dup_mask = pd.Series(False, index=all_std.index)
-    has_id = ids != ""
-    dup_mask[has_id] = all_std[has_id].duplicated(subset=subset, keep="first")
-    if dup_mask.any():
-        all_std = all_std[~dup_mask].reset_index(drop=True)
-    dup_count = before - len(all_std)
-    if dup_count:
-        logging.info("折叠 %d 行重复（平台导出每行一条消息，同一通话的多条消息重复带"
-                     "结果值；去重范围=%s）", dup_count, scope)
-    all_std = all_std.drop(columns=["_src"])
-
-    # 只保留每个项目最新一天的数据（防止昨天的导出混进今天）
-    before_filter = len(all_std)
-    all_std = apply_date_filter(all_std, cfg, layout, stamp, stats)
-    if len(all_std) != before_filter:
-        logging.info("      日期过滤后剩 %d 行（原来 %d）", len(all_std), before_filter)
-
-    logging.info("[3/6] 汇总统计 …")
-    aggs = aggregate(all_std, cfg, layout, stats)
-    date_notes = fill_date_fallbacks(aggs, cfg, newest_mtime)
-    detail = _prepare_detail(all_std, cfg, layout)
-    qa_result = run_qa(aggs, layout, cfg, date_notes)
-    qa_result["warnings"].extend(stats.get("date_filter", []))
-
-    unmapped = stats.get("unmapped", {})
-    if unmapped:
-        total_unmapped = sum(unmapped.values())
-        samples = [f"«{k[:40]}»×{v}" for k, v in
-                   sorted(unmapped.items(), key=lambda kv: -kv[1])[:5]]
-        qa_result["errors"].append(
-            f"{total_unmapped} 行识别不出项目，未计入任何列（往 project.rules 加规则）: "
-            + ", ".join(samples))
-
-    not_in_template = stats.get("not_in_template", {})
-    if not_in_template:
-        total_missing = sum(not_in_template.values())
-        missing_txt = ", ".join(f"{name}×{n}" for name, n in
-                                sorted(not_in_template.items(), key=lambda kv: -kv[1]))
-        qa_result["errors"].append(
-            f"{total_missing} 行归属到了模板里不存在的项目列: {missing_txt}。"
-            f"模板现有列: {', '.join(layout.project_cols)}。"
-            f"若模板改过名，同步改 config.yaml 的 project.rules")
-
-    for agg in aggs.values():
-        if agg.n_unknown:
-            unknowns.append(f"{agg.project}: {agg.n_unknown} 行结果无法识别")
-    if unknowns:
-        qa_result["errors"].extend(unknowns)
-
-    summary = {
-        "files": [s["file"] for s in sources],
-        "dropped": dropped,
-        "dup": dup_count,
-        "detail_rows": len(detail),
-        "total_rows": len(all_std),
-        "qa": qa_result,
-        "aggs": {p: a.volume(True) for p, a in aggs.items() if a.n_rows},
-        "sources": sources,
-    }
-    logging.info("聚合完成: 有效行 %d，明细 %d 行，QA 错误 %d / 提示 %d",
-                 len(all_std), len(detail), len(qa_result["errors"]),
-                 len(qa_result["warnings"]))
-
-    if dry_run:
-        summary["excel"] = None
-        summary["report"] = None
-        logging.info("空跑结束（未写文件），耗时 %.1f 秒", time.time() - t0)
-        return summary
-
-    logging.info("[4/6] 写入 Excel 模板 …")
-    excel_path = write_workbook(aggs, detail, layout, cfg, paths, stamp)
-    logging.info("[5/6] 生成 Markdown 日报 …")
-    stats["detail_rows"] = len(detail)
-    stats["calls_after_filter"] = len(all_std)
-    report_path = write_report(aggs, layout, qa_result, cfg, paths, stamp,
-                               sources, stats)
-    summary["excel"] = str(excel_path)
-    summary["report"] = str(report_path)
-
-    if qa_result["errors"] or qa_result["warnings"]:
-        raw_alert = Path(str(cfg["qa"].get("alert_file", "alert.log")))
-        # 相对路径一律落在 paths.log_dir 下，换目录不用改这条
-        alert_file = raw_alert if raw_alert.is_absolute() else paths["log_dir"] / raw_alert.name
-        alert_file.parent.mkdir(parents=True, exist_ok=True)
-        with alert_file.open("a", encoding="utf-8") as fh:
-            for item in qa_result["errors"]:
-                fh.write(f"{datetime.now()} [ERROR] {stamp} {item}\n")
-            for item in qa_result["warnings"]:
-                fh.write(f"{datetime.now()} [WARN ] {stamp} {item}\n")
-
-    if do_move and bool(cfg["app"].get("move_after_process", True)):
-        logging.info("[6/6] 归档源文件到已处理 …")
-        for item in sources:
-            src = item["_path"]
-            if src.exists():
-                move_source(src, paths["processed_dir"])
-                logging.info("      已移入已处理: %s", src.name)
-    logging.info("全部完成，耗时 %.1f 秒", time.time() - t0)
-    return summary
+    return run_batch(files, cfg, paths, layout, stamp,
+                     dry_run=dry_run, do_move=do_move)
 
 
 def _run_replay(date_arg: str, cfg: dict, paths: dict[str, Path], layout: Layout,
@@ -2119,6 +1964,7 @@ def main(argv: list[str] | None = None) -> int:
     if not config_path.is_absolute():
         config_path = (project_root / config_path) if not config_path.exists() else config_path.resolve()
     cfg = load_config(config_path)
+    cfg["_config_path"] = str(config_path)
     base = config_path.resolve().parent
     paths = resolve_paths(cfg, base)
     setup_logging(paths["log_dir"])
