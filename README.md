@@ -87,7 +87,35 @@ python main.py --once           # 正式跑（或双击 run.bat）
 
 ---
 
-## 3. 模板怎么被识别（不写死行号）
+## 3. 字段怎么被认出来（内置字段字典）
+
+真实数据集的列名不会长一个样。所以列名不靠「候选清单逐项配」，而是靠一份
+**字段字典 + 归一化匹配**（excelreport/fields.py）：
+
+| 场景 | 典型列名 |
+|---|---|
+| [Olist 公开订单集](https://github.com/theammarngp-makes/olist-sales-analysis/blob/2dd601e1da5e3be4df2d99384ae337050d835e11/docs/data_dictionary.md) | order_id、order_status、order_purchase_timestamp、payment_value、
+eview_score |
+| [Shopify 订单导出](https://help.shopify.com/en/manual/fulfillment/managing-orders/exporting-orders) | Id、Name、Financial Status、Fulfillment Status、Created at、Total、Lineitem quantity |
+| [GA4 BigQuery 导出](https://support.google.com/analytics/answer/7029846?hl=en) | event_date、event_name、event_timestamp |
+| 数仓分区表 | dt、ds、stat_date、usiness_date |
+| 中文业务表 | 记录ID、状态、结果、分类、一级原因、数据日期 |
+| 脏/混合写法 | orderStatus、Amount(USD)、金额_cny、  Order ID   |
+
+匹配分四轮（前一轮命中就不再看后一轮，避免 dt 被 
+ecord_type 的子串抢走）：
+
+1. **归一化精确**：全角转半角、去 BOM、小写、去掉空格/下划线/连字符/括号后比较
+2. **正则形态**：*id / *date|*time|*_at / *status|*state|*result / *category|*type / *reason|*cause / dt、ds
+3. **互为子串**：长度 ≥ 3 才参与
+4. **相似度**：≥ 0.82（拼写差异）
+
+私有字段在 ingest.columns.* 里写就行，会作为**自定义别名优先匹配**（字典里没有的列不用改代码）。
+--inspect / --scan 会打印每个角色「从哪一列、怎么认出来的、置信度多少」。
+
+---
+
+## 4. 模板怎么被识别（不写死行号）
 
 脚本每次运行都按**标签**重新定位，所以你可以在模板里随意加减行：
 
@@ -112,7 +140,7 @@ python main.py --once           # 正式跑（或双击 run.bat）
 
 ---
 
-## 4. 日报与 QA
+## 5. 日报与 QA
 
 每次跑完会生成一份 Markdown 日报，包含：
 
@@ -131,7 +159,7 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ---
 
-## 5. 命令
+## 6. 命令
 
 | 命令 | 作用 |
 |---|---|
@@ -151,7 +179,7 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ---
 
-## 6. 目录
+## 7. 目录
 
 ```
 .
@@ -167,7 +195,7 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ---
 
-## 7. 测试
+## 8. 测试
 
 ```bash
 python tests/selftest.py          # 造样例数据跑全流程，逐格断言（70 项）
@@ -182,7 +210,7 @@ python tests/verify_real_run.py 输出.xlsx   # 核对一次真实产出
 
 ---
 
-## 8. 已知限制
+## 9. 已知限制
 
 - 只支持「一行一个指标、一列一个对象」的二维模板；自由版式需要自己改 `excel.*`
 - 日期靠「说明列里的文本」或日期列解析，取不到时会兜底并在日报里点名

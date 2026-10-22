@@ -1,4 +1,4 @@
-name: ci
+﻿name: ci
 
 on:
   push:
@@ -22,6 +22,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: 自检（造样例数据跑全流程 + 逐格断言）
+        run: python tests/test_fields.py
+      - name: 家族快照
+        run: python tests/test_families.py
+      - name: 全流程自检
         run: python tests/selftest.py
 
       - name: 配置与模板结构校验

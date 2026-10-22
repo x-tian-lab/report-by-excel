@@ -35,7 +35,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 # 模板里「原因分组」的默认标签；可在 config.yaml 的 excel.group_labels 覆盖
 DEFAULT_GROUP_LABELS: tuple[str, ...] = ()
@@ -640,12 +640,24 @@ def read_source_file(path: Path, cfg: dict) -> tuple[pd.DataFrame, list[str]]:
 
 
 def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, str]]:
-    """把原始列名映射到标准列名。"""
+    """把原始列名映射到标准角色。
+
+    先用内置字段字典（字段.py：覆盖 Olist / Shopify / GA4 / 数仓 dt·ds / 中文表头等
+    公开惯例，归一化后精确·正则·相似度三级匹配），再用 config 的 ingest.columns.*
+    作为「自定义别名」补充（它们排在字典别名之前，优先命中私有字段）。
+    """
+    from .fields import resolve_fields
+
+    columns = [str(c) for c in df.columns]
+    overrides = {k: _col_candidates(cfg, k) for k in STD_KEYS}
+    resolved = resolve_fields(columns, overrides)
+
     mapping: dict[str, str] = {}
     for key in STD_KEYS:
-        src = _match_column(list(df.columns), _col_candidates(cfg, key))
-        if src is not None and src not in mapping:
-            mapping[src] = key
+        info = resolved.get(key)
+        if info and info["column"] not in mapping:
+            mapping[info["column"]] = key
+
     out = pd.DataFrame(index=df.index)
     for src, dst in mapping.items():
         out[dst] = df[src]
@@ -653,6 +665,14 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
         if key not in out.columns:
             out[key] = ""
     return out, mapping
+
+
+def explain_columns(columns: list[str], cfg: dict) -> str:
+    """给 --inspect / --scan 用：说明每个角色是怎么从列名认出来的。"""
+    from .fields import describe_resolution, resolve_fields
+
+    overrides = {k: _col_candidates(cfg, k) for k in STD_KEYS}
+    return describe_resolution(resolve_fields(columns, overrides))
 
 
 # =============================================================================
