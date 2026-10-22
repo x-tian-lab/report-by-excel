@@ -44,6 +44,11 @@ class BronzeBatch:
 
     frames: list[pd.DataFrame] = field(default_factory=list)
     files: list[SourceFile] = field(default_factory=list)
+    # bronze 阶段顺便标准化一次，供 silver 复用，避免把文件读两遍
+    std_frames: list[pd.DataFrame] = field(default_factory=list)
+    mappings: list[dict] = field(default_factory=list)
+    raw_columns: list[list[str]] = field(default_factory=list)
+    rejected: list[str] = field(default_factory=list)
 
     @property
     def rows(self) -> int:
@@ -63,6 +68,7 @@ class SilverTable:
     dropped_duplicate: int = 0
     date_filtered: int = 0
     mapping: dict[str, str] = field(default_factory=dict)
+    rejected: list[str] = field(default_factory=list)
 
     @property
     def rows(self) -> int:

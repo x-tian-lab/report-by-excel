@@ -37,3 +37,6 @@ dist/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 基准测试生成的数据集池（上千个 CSV，不入库）
+bench/work/

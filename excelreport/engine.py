@@ -35,7 +35,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 # 模板里「原因分组」的默认标签；可在 config.yaml 的 excel.group_labels 覆盖
 DEFAULT_GROUP_LABELS: tuple[str, ...] = ()
@@ -309,8 +309,14 @@ def resolve_paths(cfg: dict, base: Path) -> dict[str, Path]:
 # 1. 通用小工具
 # =============================================================================
 def norm(text: Any) -> str:
-    """去掉所有空白，用于标签比对。"""
-    return re.sub(r"\s+", "", str(text if text is not None else ""))
+    """标签/取值的归一化：去空白 + 转小写。
+
+    大小写必须忽略：真实导出里同一个状态会写成 Ok / OK / ok、Pass / PASS、
+    Fully Paid / fully paid。之前只去空格不折大小写，导致这类数据整列被判成
+    「无法识别」（基准测试在 1000 个数据集上把这个问题放大了出来）。
+    """
+    s = re.sub(r"\s+", "", str(text if text is not None else ""))
+    return s.casefold()
 
 
 def split_multi(value: Any, separators: str = r"[,，、;；]") -> list[str]:
@@ -1058,9 +1064,27 @@ def _group_hit(group: Group, cats_norm: list[str]) -> bool:
     return False
 
 
+_REASON_CACHE: dict[tuple, list[tuple[str, str]]] = {}
+
+
 def resolve_reason_targets(groups: list[Group], categories: list[str],
                            reasons: list[str], cat_alias: dict[str, str],
                            reason_alias: dict[str, str]) -> list[tuple[str, str]]:
+    """带缓存的入口：同一组（分组, 分类, 原因）只算一次。"""
+    key = (tuple(g.label for g in groups), tuple(categories), tuple(reasons))
+    hit = _REASON_CACHE.get(key)
+    if hit is not None:
+        return list(hit)
+    out = _resolve_reason_targets_uncached(
+        groups, categories, reasons, cat_alias, reason_alias)
+    if len(_REASON_CACHE) < 20000:
+        _REASON_CACHE[key] = list(out)
+    return out
+
+
+def _resolve_reason_targets_uncached(groups: list[Group], categories: list[str],
+                                     reasons: list[str], cat_alias: dict[str, str],
+                                     reason_alias: dict[str, str]) -> list[tuple[str, str]]:
     """把「一级原因」落到模板行。
 
     关键：**由原因自身决定落在哪个分组**，与标签的书写顺序无关。
@@ -1130,10 +1154,20 @@ def aggregate(std: pd.DataFrame, cfg: dict, layout: Layout,
         p: ProjectAgg(project=p, col=c) for p, c in layout.project_cols.items()
     }
 
+    # 按「取值」缓存：同一份导出里 task_desc/task_type 的种类远少于行数，
+    # 逐行重跑 11 条项目正则 + 5 条日期正则是 1000 文件时的主要瓶颈。
+    proj_cache: dict[tuple[str, str], str | None] = {}
+    date_cache: dict[tuple[str, str, str], object] = {}
+
     for row in std.itertuples(index=False):
         record = row._asdict()
         bucket = result_of(record.get("result"))
-        project, _ = project_of(record)
+        pkey = (str(record.get("task_desc") or ""), str(record.get("task_type") or ""))
+        if pkey in proj_cache:
+            project = proj_cache[pkey]
+        else:
+            project, _ = project_of(record)
+            proj_cache[pkey] = project
         if project is None or project not in aggs:
             if stats is not None:
                 key = str(record.get("task_desc") or record.get("task_type") or "").strip()
@@ -1179,7 +1213,12 @@ def aggregate(std: pd.DataFrame, cfg: dict, layout: Layout,
 
         # 一条通话只取它自己的一个日期（区间写法取最晚那天），
         # 这样「2026/10/14-15」这种任务说明不会把日期格又拉成区间
-        when = row_date(record, cfg)
+        dkey = pkey + (str(record.get("date_col") or ""),)
+        if dkey in date_cache:
+            when = date_cache[dkey]
+        else:
+            when = row_date(record, cfg)
+            date_cache[dkey] = when
         if when is not None:
             if agg.date_min is None or when < agg.date_min:
                 agg.date_min = when

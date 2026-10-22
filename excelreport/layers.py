@@ -34,13 +34,24 @@ def ingest(files: list[Path], cfg: dict, catalog: Catalog | None = None) -> Bron
     for path in files:
         spec = catalog.resolve(path)
         sub_cfg = catalog.cfg_for(path, cfg)
-        raw, used = eng.read_source_file(path, sub_cfg)
+        try:
+            raw, used = eng.read_source_file(path, sub_cfg)
+        except Exception as e:
+            # 单个数据集读不进来（缺结果列 / 格式怪）只跳过它，不中断整批
+            batch.rejected.append(f"{path.name}: {e}")
+            # 只详细打前 3 个，其余汇总 —— 上千个文件时逐条刷屏会淹掉真正的问题
+            if len(batch.rejected) <= 3:
+                logging.warning("      bronze 跳过 %s：%s", path.name, e)
+            continue
         if isinstance(raw, pd.DataFrame):
             frame = raw.copy()
             frame["_source"] = path.name
             frame["_row_no"] = range(1, len(frame) + 1)
             batch.frames.append(frame)
         std, _mapping = eng.standardize(raw, sub_cfg)
+        batch.std_frames.append(std)
+        batch.mappings.append(_mapping)
+        batch.raw_columns.append([str(c) for c in raw.columns])
         ids = std["call_id"].map(lambda v: str(v).strip())
         per_call = std[ids != ""].drop_duplicates(subset=["call_id"], keep="first")
         result_of = eng.build_result_mapper(cfg)
@@ -58,6 +69,9 @@ def ingest(files: list[Path], cfg: dict, catalog: Catalog | None = None) -> Bron
             sha256=file_sha256(path),
         ))
         logging.info("      bronze %s（数据集 %s，%d 行）", path.name, spec.name, len(std))
+    if len(batch.rejected) > 3:
+        logging.warning("      bronze 共跳过 %d 个文件（前 3 个已列明，其余见校验清单）",
+                        len(batch.rejected))
     return batch
 
 
@@ -66,22 +80,26 @@ def ingest(files: list[Path], cfg: dict, catalog: Catalog | None = None) -> Bron
 # =============================================================================
 def clean(batch: BronzeBatch, cfg: dict, layout, stamp: str,
           stats: dict) -> SilverTable:
-    """认列 → 归一 → 去空行 → 去重 → 日期过滤，并记录每一步丢了多少。"""
+    """认列 → 归一 → 去空行 → 去重 → 日期过滤，并记录每一步丢了多少。
+
+    直接用 bronze 阶段已经标准化好的帧，不再把文件读第二遍
+    （之前 ingest 与 clean 各读一次，1000 个文件时 I/O 翻倍）。
+    """
     catalog = Catalog.from_config(cfg)
     frames: list[pd.DataFrame] = []
     mapping: dict[str, str] = {}
-    for src in batch.files:
-        # 重新按该文件的列走一遍 standardize（bronze 保留了原文，这里做映射）
-        spec = catalog.resolve(src.path)
-        sub_cfg = catalog.cfg_for(src.path, cfg)
-        raw, _ = eng.read_source_file(src.path, sub_cfg)
-        std, m = eng.standardize(raw, sub_cfg)
-        if "result" not in m.values():
-            raise ValueError(
-                f"{src.name}: 找不到结果列，实际列={list(raw.columns)[:12]}")
-        mapping.update(m)
+    rejected: list[str] = list(batch.rejected)
+    for idx, src in enumerate(batch.files):
+        std = batch.std_frames[idx].copy()
+        if "result" not in batch.mappings[idx].values():
+            # 单个数据集不符合契约不应该拖垮整批：跳过并记录，最后由校验统一报告
+            rejected.append(f"{src.name}: 找不到结果列（列={batch.raw_columns[idx][:8]}）")
+            continue
+        mapping.update(batch.mappings[idx])
         std["_src"] = src.name
         frames.append(std)
+    if not frames:
+        raise ValueError("没有任何文件符合数据契约: " + "; ".join(rejected[:3]))
 
     df = pd.concat(frames, ignore_index=True, sort=False)
 
@@ -110,7 +128,8 @@ def clean(batch: BronzeBatch, cfg: dict, layout, stamp: str,
     date_filtered = before - len(df)
     return SilverTable(df=df, dropped_blank=dropped_blank,
                        dropped_duplicate=dropped_dup,
-                       date_filtered=date_filtered, mapping=mapping)
+                       date_filtered=date_filtered, mapping=mapping,
+                       rejected=rejected)
 
 
 # =============================================================================
@@ -145,6 +164,12 @@ def check_contracts(silver: SilverTable, batch: BronzeBatch) -> list[CheckResult
     out.append(CheckResult(
         name="silver.not_empty", severity="error", passed=silver.rows > 0,
         message="清洗后没有剩余数据"))
+    out.append(CheckResult(
+        name="silver.files_match_contract", severity="warn",
+        passed=not silver.rejected,
+        message=(f"{len(silver.rejected)} 个文件不符合数据契约，已跳过"
+                 if silver.rejected else ""),
+        details=silver.rejected[:5]))
     return out
 
 

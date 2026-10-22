@@ -166,6 +166,8 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
     返回 {role: {"column", "matched", "how", "score"}}；一个列只会被分配一次。
     """
     index = _build_index(overrides)
+    explicit = {r: [str(x) for x in (v or [])]
+                for r, v in (overrides or {}).items() if v}
     norm_map: list[tuple[str, str]] = [(c, normalize_column(c)) for c in columns]
     usable = [(c, n) for c, n in norm_map if n and n not in IGNORED_HINTS]
     used: set[str] = set()
@@ -176,75 +178,82 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
                      "score": round(score, 3)}
         used.add(column)
 
-    alias_norm = {role: [(a, normalize_column(a)) for a in aliases]
-                  for role, aliases in index.items()}
+    def run_passes(alias_map: dict[str, list[str]]) -> None:
+        alias_norm = {role: [(a, normalize_column(a)) for a in aliases]
+                      for role, aliases in alias_map.items()
+                      if role not in out}
 
-    # 1) 完全相等
-    for role, pairs in alias_norm.items():
-        if role in out:
-            continue
-        for original, normed in usable:
-            if original in used:
-                continue
-            for alias, a_norm in pairs:
-                if a_norm and normed == a_norm:
-                    take(role, original, alias, "exact", 1.0)
-                    break
+        # 1) 完全相等
+        for role, pairs in alias_norm.items():
             if role in out:
-                break
-
-    # 2) 正则形态
-    for role, patterns in FIELD_PATTERNS.items():
-        if role in out or role not in index:
-            continue
-        for pattern in patterns:
-            rx = re.compile(pattern)
-            hit = next(((c, n) for c, n in usable
-                        if c not in used and rx.search(n)), None)
-            if hit:
-                take(role, hit[0], pattern, "pattern", 0.85)
-                break
-
-    # 3) 互为子串（长度 ≥ 3，按较长者/较短者的比例给分）
-    for role, pairs in alias_norm.items():
-        if role in out:
-            continue
-        best = None
-        for original, normed in usable:
-            if original in used or len(normed) < 3:
                 continue
-            for alias, a_norm in pairs:
-                if len(a_norm) < 3:
+            for original, normed in usable:
+                if original in used:
                     continue
-                if a_norm == normed:
-                    score = 1.0
-                elif a_norm in normed or normed in a_norm:
-                    short, long_ = sorted((len(a_norm), len(normed)))
-                    score = 0.80 + 0.15 * (short / max(long_, 1))
-                else:
-                    continue
-                if best is None or score > best[0]:
-                    best = (score, original, alias)
-        if best:
-            take(role, best[1], best[2], "contains", best[0])
+                for alias, a_norm in pairs:
+                    if a_norm and normed == a_norm:
+                        take(role, original, alias, "exact", 1.0)
+                        break
+                if role in out:
+                    break
 
-    # 4) 相似度兜底
-    for role, pairs in alias_norm.items():
-        if role in out:
-            continue
-        best = None
-        for original, normed in usable:
-            if original in used or len(normed) < 4:
+        # 2) 正则形态
+        for role, patterns in FIELD_PATTERNS.items():
+            if role in out or role not in alias_map:
                 continue
-            for alias, a_norm in pairs:
-                if len(a_norm) < 4:
-                    continue
-                score = _similar(normed, a_norm)
-                if score >= min_similarity and (best is None or score > best[0]):
-                    best = (score, original, alias)
-        if best:
-            take(role, best[1], best[2], "fuzzy", best[0])
+            for pattern in patterns:
+                rx = re.compile(pattern)
+                hit = next(((c, n) for c, n in usable
+                            if c not in used and rx.search(n)), None)
+                if hit:
+                    take(role, hit[0], pattern, "pattern", 0.85)
+                    break
 
+        # 3) 互为子串（长度 ≥ 3）
+        for role, pairs in alias_norm.items():
+            if role in out:
+                continue
+            best = None
+            for original, normed in usable:
+                if original in used or len(normed) < 3:
+                    continue
+                for alias, a_norm in pairs:
+                    if len(a_norm) < 3:
+                        continue
+                    if a_norm == normed:
+                        score = 1.0
+                    elif a_norm in normed or normed in a_norm:
+                        short, long_ = sorted((len(a_norm), len(normed)))
+                        score = 0.80 + 0.15 * (short / max(long_, 1))
+                    else:
+                        continue
+                    if best is None or score > best[0]:
+                        best = (score, original, alias)
+            if best:
+                take(role, best[1], best[2], "contains", best[0])
+
+        # 4) 相似度兜底
+        for role, pairs in alias_norm.items():
+            if role in out:
+                continue
+            best = None
+            for original, normed in usable:
+                if original in used or len(normed) < 4:
+                    continue
+                for alias, a_norm in pairs:
+                    if len(a_norm) < 4:
+                        continue
+                    score = _similar(normed, a_norm)
+                    if score >= min_similarity and (best is None or score > best[0]):
+                        best = (score, original, alias)
+            if best:
+                take(role, best[1], best[2], "fuzzy", best[0])
+
+    # 第一轮：只用配置里显式写明的别名
+    #   —— 用户既然指定了 task_type=[业务线]，就不能让字典把 "Type" 列抢去当 task_type。
+    run_passes(explicit)
+    # 第二轮：没被显式指定的角色，才用「字典 + 配置」的完整别名表
+    run_passes(index)
     return out
 
 

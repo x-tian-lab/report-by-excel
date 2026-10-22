@@ -80,7 +80,8 @@ def run_batch(files: list[Path], cfg: dict, paths: dict[str, Path], layout,
     contract_checks = check_contracts(silver, batch)
     for c in contract_checks:
         manifest.add_check(c)
-        if not c.passed:
+        # 只有 error 才阻断；warn（如个别文件被跳过）继续跑，但要留在清单里
+        if not c.passed and c.severity == "error":
             raise ValueError(f"[{c.name}] {c.message}")
 
     # ---- 3/6 gold ----
@@ -112,6 +113,10 @@ def run_batch(files: list[Path], cfg: dict, paths: dict[str, Path], layout,
         "total_rows": silver.rows,
         "qa": {"errors": errors, "warnings": warns},
         "aggs": {p: a.volume(True) for p, a in cube.aggs.items() if a.n_rows},
+        "gold_counts": {p: {"pass": a.n_pass, "fail": a.n_fail,
+                             "optimize": a.n_optimize, "blank": a.n_blank}
+                         for p, a in cube.aggs.items()},
+        "rejected": silver.rejected,
         "sources": [
             {"file": f.name, "rows": f.rows, "calls": f.calls,
              "detail": f.detail, "dist": f.dist}
