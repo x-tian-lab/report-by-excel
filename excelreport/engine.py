@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """按 Excel 模板汇总原始数据并生成日报 —— 单主控
 
@@ -35,7 +35,7 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 # 模板里「原因分组」的默认标签；可在 config.yaml 的 excel.group_labels 覆盖
 DEFAULT_GROUP_LABELS: tuple[str, ...] = ()
@@ -664,6 +664,23 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
     for key in STD_KEYS:
         if key not in out.columns:
             out[key] = ""
+
+    # 度量用到的列（quantify.measures.*.expr）：原样留下并转成数值，
+    # 否则 standardize 之后这些列就丢了，sum/avg 无从算起。
+    from .fields import normalize_column
+
+    specs = (cfg.get("quantify") or {}).get("measures") or {}
+    if isinstance(specs, dict):
+        for bucket, spec in specs.items():
+            expr = (spec or {}).get("expr") if isinstance(spec, dict) else None
+            if not expr:
+                continue
+            want = normalize_column(expr)
+            hit = next((c for c in df.columns if normalize_column(c) == want), None)
+            if hit is None:
+                hit = next((c for c in df.columns if want and want in normalize_column(c)), None)
+            out[f"measure_{bucket}"] = (
+                pd.to_numeric(df[hit], errors="coerce") if hit is not None else pd.NA)
     return out, mapping
 
 
@@ -918,6 +935,37 @@ class ProjectAgg:
     unmapped_cases: int = 0
     multi_collapsed: int = 0
     unmapped_samples: list[str] = field(default_factory=list)
+    # 度量累加器：bucket -> {"sum","n","min","max","set"}（对齐 MetricFlow/Cube 的 measure）
+    m_acc: dict[str, dict] = field(default_factory=dict)
+
+    def m(self, bucket: str) -> dict:
+        return self.m_acc.setdefault(
+            bucket, {"sum": 0.0, "n": 0, "min": None, "max": None, "set": set()})
+
+    def count_of(self, bucket: str) -> int:
+        return {"pass": self.n_pass, "fail": self.n_fail,
+                "optimize": self.n_optimize, "blank": self.n_blank}.get(bucket, 0)
+
+    def value(self, bucket: str, cfg: dict | None = None) -> float | int:
+        """某个状态桶要写进模板的数字：count / count_distinct / sum / avg / min / max。"""
+        spec = _measure_spec(cfg or {}, bucket)
+        agg = spec["agg"]
+        if agg == "count":
+            return self.count_of(bucket)
+        acc = self.m(bucket)
+        if agg == "count_distinct":
+            out = len(acc["set"])
+        elif agg == "sum":
+            out = acc["sum"]
+        elif agg == "avg":
+            out = (acc["sum"] / acc["n"]) if acc["n"] else 0
+        elif agg == "min":
+            out = acc["min"] if acc["min"] is not None else 0
+        elif agg == "max":
+            out = acc["max"] if acc["max"] is not None else 0
+        else:
+            out = self.count_of(bucket)
+        return _format_measure(out, spec["format"])
 
     def volume(self, exclude_blank: bool = False) -> int:
         base = self.n_pass + self.n_fail + self.n_optimize
@@ -929,6 +977,36 @@ class ProjectAgg:
     def breakdown_total(self, which: str) -> int:
         data = self.fail_breakdown if which == "fail" else self.opt_breakdown
         return sum(data.values())
+
+
+MEASURE_AGGS = ("count", "count_distinct", "sum", "avg", "min", "max")
+MEASURE_FORMATS = ("int", "float", "percent", "currency")
+
+
+def _measure_spec(cfg: dict, bucket: str) -> dict:
+    """取某个状态桶的度量定义（= MetricFlow / Cube 的 measure）。默认 count。"""
+    raw = ((cfg.get("quantify") or {}).get("measures") or {}).get(bucket) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    agg = str(raw.get("agg", "count")).strip().lower() or "count"
+    if agg == "countdistinct":
+        agg = "count_distinct"
+    if agg == "average":
+        agg = "avg"
+    if agg not in MEASURE_AGGS:
+        raise ConfigError(
+            f"quantify.measures.{bucket}.agg = {agg!r} 不支持，可选 {', '.join(MEASURE_AGGS)}")
+    fmt = str(raw.get("format", "int")).strip().lower() or "int"
+    if fmt not in MEASURE_FORMATS:
+        raise ConfigError(
+            f"quantify.measures.{bucket}.format = {fmt!r} 不支持，可选 {', '.join(MEASURE_FORMATS)}")
+    return {"agg": agg, "expr": raw.get("expr"), "format": fmt}
+
+
+def _format_measure(value: float, fmt: str) -> float | int:
+    if fmt == "int":
+        return int(round(value))
+    return round(float(value), 2)
 
 
 def _find_group(groups: list[Group], category_text: str,
@@ -1081,6 +1159,24 @@ def aggregate(std: pd.DataFrame, cfg: dict, layout: Layout,
         else:
             agg.n_unknown += 1
 
+        # 度量累加（只有配置成非 count 的桶才需要算）
+        if bucket in ("pass", "fail", "optimize"):
+            spec = _measure_spec(cfg, bucket)
+            if spec["agg"] != "count":
+                acc = agg.m(bucket)
+                if spec["agg"] == "count_distinct":
+                    acc["set"].add(str(record.get("call_id") or "").strip())
+                else:
+                    try:
+                        num = float(record.get(f"measure_{bucket}"))
+                    except (TypeError, ValueError):
+                        num = None
+                    if num is not None:
+                        acc["sum"] += num
+                        acc["n"] += 1
+                        acc["min"] = num if acc["min"] is None else min(acc["min"], num)
+                        acc["max"] = num if acc["max"] is None else max(acc["max"], num)
+
         # 一条通话只取它自己的一个日期（区间写法取最晚那天），
         # 这样「2026/10/14-15」这种任务说明不会把日期格又拉成区间
         when = row_date(record, cfg)
@@ -1180,9 +1276,9 @@ def write_workbook(aggs: dict[str, ProjectAgg], detail: pd.DataFrame, layout: La
     for project, col in layout.project_cols.items():
         agg = aggs.get(project)
         volume = agg.volume(exclude_blank) if agg else 0
-        n_pass = agg.n_pass if agg else 0
-        n_fail = agg.n_fail if agg else 0
-        n_opt = agg.n_optimize if agg else 0
+        n_pass = agg.value("pass", cfg) if agg else 0
+        n_fail = agg.value("fail", cfg) if agg else 0
+        n_opt = agg.value("optimize", cfg) if agg else 0
 
         # 日期写成文本：2026/10/15 或 2026/10/14-15；当天没有该项目的任务就写 N/A
         cell = ws.cell(layout.date_row, col)
@@ -1274,12 +1370,15 @@ def run_qa(aggs: dict[str, ProjectAgg], layout: Layout, cfg: dict,
     errors: list[str] = []
     warnings: list[str] = []
     exclude_blank = bool(cfg["ingest"].get("volume_exclude_blank", False))
+    # 配置了 sum/avg/distinct 时，「各状态之和 == 总行数」不再成立，跳过这类计数校验
+    all_measures_are_count = all(
+        _measure_spec(cfg, k)["agg"] == "count" for k in ("pass", "fail", "optimize"))
 
-    if qa.get("pass_fail_sum_check", True):
+    if qa.get("pass_fail_sum_check", True) and all_measures_are_count:
         for agg in aggs.values():
             if agg.n_rows == 0:
                 continue
-            total = agg.n_pass + agg.n_fail + agg.n_optimize + agg.n_blank + agg.n_unknown
+            total = (agg.n_pass + agg.n_fail + agg.n_optimize + agg.n_blank + agg.n_unknown)
             if total != agg.n_rows:
                 errors.append(f"{agg.project}: 各状态之和 {total} != 总行数 {agg.n_rows}")
             if agg.n_unknown:
@@ -1378,11 +1477,18 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
 
     live = [aggs[p] for p in layout.project_cols if aggs.get(p) and aggs[p].n_rows]
     total = sum(a.volume(exclude_blank) for a in live)
-    passed = sum(a.n_pass for a in live)
-    failed = sum(a.n_fail for a in live)
-    optimized = sum(a.n_optimize for a in live)
-    rate = f"{passed / total * 100:.2f}%" if total else "0.00%"
-    err_rate = f"{failed / total * 100:.2f}%" if total else "0.00%"
+    # 三个状态可能配的是 sum/avg/distinct 等度量，报表要显示度量值而不是计数
+    count_mode = all(_measure_spec(cfg, k)["agg"] == "count"
+                     for k in ("pass", "fail", "optimize"))
+    passed = sum(a.value("pass", cfg) for a in live)
+    failed = sum(a.value("fail", cfg) for a in live)
+    optimized = sum(a.value("optimize", cfg) for a in live)
+    if count_mode:
+        rate = f"{passed / total * 100:.2f}%" if total else "0.00%"
+        err_rate = f"{failed / total * 100:.2f}%" if total else "0.00%"
+    else:
+        rate = err_rate = "—"   # 度量不是计数时，占比没有意义
+
 
     # ---- 数据指纹：这版到底用了什么输入、什么模板 ----
     tpl = paths["template_excel"]
@@ -1411,6 +1517,10 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
               + (f"（已计入{rl['volume']}）" if not exclude_blank else "（未计入）"), ""]
 
     # ---- 口径与指纹（口径变了数字就会变，所以必须留痕）----
+    measure_note = "；".join(
+        f"{rl[k]}={_measure_spec(cfg, k)['agg']}"
+        + (f"({_measure_spec(cfg, k)['expr']})" if _measure_spec(cfg, k)["expr"] else "")
+        for k in ("pass", "fail", "optimize"))
     filter_label = {"latest": "每项目只取最新一天",
                     "stamp": f"只取 {stamp} 当天",
                     "off": "不筛选（多天相加）"}.get(
@@ -1420,6 +1530,7 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
               f"{rl['optimize']}）",
               f"- 去重范围：{ing.get('dedupe_scope', 'file')}"
               f"（file = 每个文件内折叠，同一 {rl['id']} 不跨文件合并）",
+              f"- 度量：{measure_note}",
               f"- 多标签：{ing.get('multi_value_policy', 'split')}"
               f"（split = 每个标签各计一次，细分原因会重复计数）",
               f"- 日期过滤：{filter_label}",
@@ -1433,10 +1544,12 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
               "|---|---:|---:|---:|---:|---:|---:|---|---|"]
     for agg in live:
         volume = agg.volume(exclude_blank)
-        er = f"{agg.n_fail / volume * 100:.2f}%" if volume else "-"
+        er = (f"{agg.n_fail / volume * 100:.2f}%"
+              if volume and _measure_spec(cfg, "fail")["agg"] == "count" else "-")
         lines.append(
-            f"| {agg.project} | {volume} | {agg.n_pass} | {agg.n_fail} | "
-            f"{agg.n_optimize} | {agg.n_blank} | {er} | {agg.date_text() or ''} "
+            f"| {agg.project} | {volume} | {agg.value('pass', cfg)} | "
+            f"{agg.value('fail', cfg)} | "
+            f"{agg.value('optimize', cfg)} | {agg.n_blank} | {er} | {agg.date_text() or ''} "
             f"| {agg.date_source} |")
     for project in layout.project_cols:
         agg = aggs.get(project)

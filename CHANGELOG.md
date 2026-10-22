@@ -1,4 +1,31 @@
-﻿# 变更记录
+# 变更记录
+
+## v2.3.0 — 2026-10-22
+
+### 度量（measure）：从「只会计数」到可配聚合
+
+对照 dbt MetricFlow 与 Cube 的 measure 概念，新增 `quantify.measures`：
+
+```yaml
+quantify:
+  measures:
+    pass:  {agg: sum,  expr: 金额, format: int}
+    fail:  {agg: count}
+    optimize: {agg: count_distinct}
+```
+
+- 支持 `count / count_distinct / sum / avg / min / max`，以及 `format: int|float|percent|currency`
+- 写进模板的就是度量值（如金额合计），明细仍是逐行
+- 非 count 时自动关闭「各状态之和 == 总行数」这类计数校验，占比显示为 `—`，避免给出错误结论
+- 非法 `agg` / `format` 在解析配置时直接报错，不静默降级
+- 报表「运行口径」新增一行，说明三个状态各用的是什么度量
+- 新增 `tests/test_measures.py`：6 种聚合 + 2 种格式 + 非法配置拒绝
+
+### 文档：与公开项目对齐
+
+- README 新增章节，逐条对照 MetricFlow 的 entities/dimensions/measures、
+  Cube 的 measure 类型与 format、Great Expectations / Soda 的校验与 severity
+- 明确列出仍未对齐的差距：派生指标、多度量并存、校验分级、增量读取
 
 ## v2.2.0 — 2026-10-22
 
@@ -27,7 +54,8 @@
 ### 对外可发布：把内部业务词汇全部移出仓库
 
 - 代码里的默认标签、默认分组、报告/告警文案改成中性词；行业词汇只留在使用者自己的
-  config.yaml 里（通过 eport.roles 定制报告称呼）。
+  config.yaml 里（通过 
+eport.roles 定制报告称呼）。
 - config.example.yaml 换成中性的完整示例（项目A/项目B、通过/不通过/待定、分类一/分类二），
   并重写 README 为「适配接口」说明。
 - 测试改为自包含的中性示例域（	ests/fixtures/config.test.yaml + 现场合成模板），
@@ -41,7 +69,8 @@
   （未识别的状态值归哪一档、未匹配的任务家族属于哪个项目）；--answers 可非交互复现。
 - --init 保留为「不带样本的扫描」。
 - 新增 YAML 输出器（dump_yaml_subset），扫描/向导直接生成可读配置。
-- 新增 eport.roles：报告与告警的称呼配置化。
+- 新增 
+eport.roles：报告与告警的称呼配置化。
 
 ### 修复
 

@@ -115,7 +115,38 @@ ecord_type 的子串抢走）：
 
 ---
 
-## 4. 模板怎么被识别（不写死行号）
+## 5. 与公开项目对齐（借成熟概念，不自造词）
+
+这套东西不是新发明，尽量沿用公开项目的既有词汇，避免用户学两套语言：
+
+| 概念 | 公开项目里的叫法 | 本项目 | 取舍 |
+|---|---|---|---|
+| 唯一键 | dbt MetricFlow `entities`(type: primary/foreign) | `ingest.columns.call_id` | 只保留「主键」一种，模板是二维表不需要 join |
+| 时间维度 | MetricFlow `defaults.agg_time_dimension` | `date.patterns` + `date_filter` | 多了「从文本里抽日期」和「每项目取最新一天」 |
+| 分组维度 | MetricFlow `dimensions`(categorical) | `project.rules` + `excel.group_labels` | 维度值直接对应模板列/行 |
+| 度量 | MetricFlow `measures.agg`、Cube measure `type` | `quantify.measures.{pass,fail,optimize}` | 只支持行级 6 种聚合，不支持派生指标 |
+| 聚合方式 | `sum / max / min / count_distinct / avg`（Cube 另有 countDistinctApprox） | `count / count_distinct / sum / avg / min / max` | 不做近似去重、不做 runningTotal |
+| 显示格式 | Cube `format: percent/currency/id` | `format: int / float / percent / currency` | 未实现 percent/currency 的单元格样式，只影响数值精度 |
+| 数据校验 | Great Expectations expectation、Soda check + `severity` | `qa.*` 检查项 | **还没做 severity 分级**，目前只分「错误 / 提示」 |
+
+参考：
+[dbt 语义模型与 measures](https://docs.getdbt.com/reference/metric-properties)、
+[Cube measure 类型与 format](https://raw.githubusercontent.com/cube-js/cube/be8533c15ca90c7548999d4e30a284db46e3f35f/docs/Schema/types-and-formats.md)、
+[Great Expectations 的 expectation 定义](https://docs.greatexpectations.io/docs/core/define_expectations/create_an_expectation/)、
+[Soda 的 checks 与 severity](https://docs.soda.io/soda-documentation/soda-v3/sodacl-reference/user-defined)。
+
+### 已知差距（下一步）
+
+| 差距 | 现状 | 影响 |
+|---|---|---|
+| 派生指标（比率/环比/占比） | 只做单层聚合 | 模板里的比率得靠 Excel 公式算（本项目正好不碰公式，所以能共存） |
+| 多度量并存 | 一个状态桶一个度量 | 同一份数据出「金额 + 单量」两列，需要跑两次或改模板 |
+| 校验分级 | 只有 错误/提示 | 无法按 severity 决定「阻断还是仅告警」 |
+| 增量/流式 | 每批全量读入内存 | 单日上万行没问题；跨月历史需要分批跑 |
+
+---
+
+## 6. 模板怎么被识别（不写死行号）
 
 脚本每次运行都按**标签**重新定位，所以你可以在模板里随意加减行：
 
@@ -140,7 +171,7 @@ ecord_type 的子串抢走）：
 
 ---
 
-## 5. 日报与 QA
+## 7. 日报与 QA
 
 每次跑完会生成一份 Markdown 日报，包含：
 
@@ -159,7 +190,7 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ---
 
-## 6. 命令
+## 8. 命令
 
 | 命令 | 作用 |
 |---|---|
@@ -179,7 +210,7 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ---
 
-## 7. 目录
+## 9. 目录
 
 ```
 .
@@ -195,7 +226,7 @@ QA 检查（写 `log_dir/alert.log`，日报里也列）：
 
 ---
 
-## 8. 测试
+## 10. 测试
 
 ```bash
 python tests/selftest.py          # 造样例数据跑全流程，逐格断言（70 项）
@@ -210,7 +241,7 @@ python tests/verify_real_run.py 输出.xlsx   # 核对一次真实产出
 
 ---
 
-## 9. 已知限制
+## 11. 已知限制
 
 - 只支持「一行一个指标、一列一个对象」的二维模板；自由版式需要自己改 `excel.*`
 - 日期靠「说明列里的文本」或日期列解析，取不到时会兜底并在日报里点名

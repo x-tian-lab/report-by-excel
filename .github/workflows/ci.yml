@@ -23,6 +23,8 @@ jobs:
 
       - name: 自检（造样例数据跑全流程 + 逐格断言）
         run: python tests/test_fields.py
+      - name: 度量
+        run: python tests/test_measures.py
       - name: 家族快照
         run: python tests/test_families.py
       - name: 全流程自检

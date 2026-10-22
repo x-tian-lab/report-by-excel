@@ -108,6 +108,30 @@ ingest:
   date_filter: latest            # latest = 每项目只取最新一天；stamp = 只取报告日；off = 不筛
 
 # -----------------------------------------------------------------------------
+# 量化口径：每个状态桶算成什么（概念对齐 dbt MetricFlow / Cube 的 measure）
+#   agg    : count | count_distinct | sum | avg | min | max
+#   expr   : agg 为 count_distinct/sum/avg/min/max 时用哪一列（写原始列名）
+#   format : int | float | percent | currency
+#   默认全部 count = 条数；改成 sum(金额) 之类，写进模板的就是金额合计。
+#   注意：一旦不是 count，模板里那几格就不是条数了，报表的占比会显示为 "—"，
+#         「各状态之和 == 总行数」这类计数校验也会自动跳过。
+# -----------------------------------------------------------------------------
+quantify:
+  measures:
+    pass:
+      agg: count
+      expr: null
+      format: int
+    fail:
+      agg: count
+      expr: null
+      format: int
+    optimize:
+      agg: count
+      expr: null
+      format: int
+
+# -----------------------------------------------------------------------------
 # 项目名映射：源文件里的「记录说明 / 记录类型」→ 模板表头项目名
 #   自助扫描会把这部分帮你生成好；人工方式按需增减
 # -----------------------------------------------------------------------------
