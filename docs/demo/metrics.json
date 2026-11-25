@@ -1,0 +1,39 @@
+{
+  "date": "2026-11-24",
+  "verdict": "恶化(显著)",
+  "blocked": false,
+  "qc_volume": 101,
+  "failed": 27,
+  "fail_rate": 0.267327,
+  "ci95": [
+    0.19071,
+    0.360994
+  ],
+  "baseline_rate": 0.124224,
+  "delta_pp": 14.31,
+  "projects": [
+    {
+      "project": "项目A",
+      "qc_volume": 50,
+      "failed": 19,
+      "verdict": "恶化(显著)",
+      "delta_pp": 30.628
+    },
+    {
+      "project": "项目B",
+      "qc_volume": 31,
+      "failed": 5,
+      "verdict": "持平",
+      "delta_pp": 1.613
+    },
+    {
+      "project": "项目C",
+      "qc_volume": 20,
+      "failed": 3,
+      "verdict": "差异不显著",
+      "delta_pp": -5.548
+    }
+  ],
+  "attrib_headline": "项目A 恶化 30.6pp：原因甲 +13.9pp（整体+结构，43%→45%，样本足）、原因乙 +9.2pp（跟随整体，样本足）、原因丁 +3.8pp（新出现，样本少）；合计 +30.6pp",
+  "note": "示例数据（合成，非真实业务）"
+}

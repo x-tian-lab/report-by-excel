@@ -1,0 +1,59 @@
+# 行情侧派生指标（`python -m quant market report` 用）
+#
+# 和 metrics.yaml 是同一套引擎、同一套语法，只是基础变量换成了 OHLCV。
+# 想加一个「距 52 周高点」之类的新指标，在这里加一行就行，不用改 Python。
+#
+# 口径约定：
+#   * 所有窗口都是 [t-N+1, t]，含当天，样本不足照算（qlib min_periods=1）；
+#   * 收益率是小数（0.012 = +1.2%），format: percent 负责显示；
+#   * vol20 用 244 个交易日年化（A 股年均约 244 天）；
+#   * 一律用前复权价（fqt=1），否则除权日会凭空出现一个大缺口。
+
+metrics:
+  - id: ret1
+    label: 当日涨跌
+    expr: "$close / Ref($close, 1) - 1"
+    format: percent
+    note: 用收盘价算，不用源站的 pct_chg，便于对账
+
+  - id: ma5
+    label: 5 日均线
+    expr: "Mean($close, 5)"
+
+  - id: ma20
+    label: 20 日均线
+    expr: "Mean($close, 20)"
+
+  - id: dev20
+    label: 偏离 20 日线
+    expr: "$close / Mean($close, 20) - 1"
+    format: percent
+    note: 正=在均线上方
+
+  - id: ret5
+    label: 近 5 日涨跌
+    expr: "$close / Ref($close, 5) - 1"
+    format: percent
+
+  - id: ret20
+    label: 近 20 日涨跌
+    expr: "$close / Ref($close, 20) - 1"
+    format: percent
+
+  - id: vol20
+    label: 20 日年化波动
+    expr: "Std(ret1, 20) * (244 ** 0.5)"
+    format: percent
+    note: 日收益标准差 × √244
+
+  - id: dd60
+    label: 距 60 日高点
+    expr: "$close / Max($close, 60) - 1"
+    format: percent
+    note: 恒 ≤ 0，越接近 0 越强
+
+  - id: vr5
+    label: 量比（5 日）
+    expr: "$volume / Mean($volume, 5)"
+    format: ratio
+    note: >1.5 算明显放量

@@ -1,0 +1,65 @@
+# =============================================================================
+# 派生指标注册表（quant layer）
+#
+# 加一行就多一个指标，不用改 Python。
+# 变量：$qc_volume $passed $failed $optimize $pending $business_fail $infra_fail
+#       $reason_marks $records，以及本文件里其它指标的 id。
+# 算子：Mean(x,N) Std(x,N) Min Max Sum Rank(x,N) ZScore(x,N) Slope(x,N) Ref(x,N) Abs(x)
+#       滚动窗口 = [t-N+1, t]，含当前点；样本不足照算（与 qlib min_periods=1 一致）。
+# 注意：分母为 0 时结果是空值（显示 —），不会变成 0 或 inf。
+# =============================================================================
+
+metrics:
+  - id: fail_rate
+    label: 错误率
+    expr: $failed / $qc_volume
+    format: percent
+    note: 分母是质检量（通过+不通过+待优化），不含待质检
+
+  - id: d1_pp
+    label: 日环比
+    expr: ($fail_rate - Ref($fail_rate, 1)) * 100
+    format: pp
+    note: 与上一个有数日比，不是与自然日比
+
+  - id: fail_rate_ma5
+    label: 5日均错误率
+    expr: Mean($fail_rate, 5)
+    format: percent
+    note: 平滑单日噪声
+
+  - id: fail_rate_rank20
+    label: 近20日分位
+    expr: Rank($fail_rate, 20)
+    format: ratio
+    note: 0=历史最低，1=历史最高；比「涨了几个点」更能说明位置
+
+  - id: fail_rate_z20
+    label: 20日 z 分数
+    expr: ZScore($fail_rate, 20)
+    format: num
+    note: 与 20 日窗口的均值/标准差比，绝对值大于 2 才算偏离
+
+  - id: slope5_pp
+    label: 5日趋势
+    expr: Slope($fail_rate, 5) * 4 * 100
+    format: pp
+    note: 最小二乘斜率折算成 5 天累计变化（pp）
+
+  - id: pending_ratio
+    label: 待质检占比
+    expr: $pending / ($qc_volume + $pending)
+    format: percent
+    note: 导出完整性的代理指标，突然升高通常是导出不全
+
+  - id: multilabel
+    label: 多标签系数
+    expr: $reason_marks / $failed
+    format: num
+    note: 一条不通过挂几个原因，>1.5 说明问题成串出现
+
+  - id: volume_ma5
+    label: 5日均质检量
+    expr: Mean($qc_volume, 5)
+    format: num
+    note: 量能基线；量掉下来时错误率的波动会被放大

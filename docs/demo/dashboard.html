@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>量化看板 · 2026-11-24</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#ffffff;color:#1f2937;
+    font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1000px;margin:0 auto;padding:28px 20px 60px}
+  header.top{display:flex;justify-content:space-between;align-items:flex-end;
+    border-bottom:2px solid #1f2937;padding-bottom:10px;margin-bottom:14px}
+  h1{font-size:24px;margin:0;letter-spacing:-0.02em}
+  h2{font-size:15px;margin:38px 0 12px;padding-left:9px;border-left:3px solid #2563eb}
+  h3{font-size:12px;font-weight:500;margin:16px 0 6px}
+  .muted{color:#6b7280} .small{font-size:11px}
+  .lead{border-left:4px solid #9ca3af;background:#f9fafb;padding:18px 22px;
+    border-radius:0 10px 10px 0;margin:0 0 4px}
+  .lead-head{font-size:20px;font-weight:600;line-height:1.45;margin:0}
+  .lead-sub{font-size:13px;color:#4b5563;margin:7px 0 0;line-height:1.55}
+  .lead-ok{border-color:#059669;background:#ecfdf5}
+  .lead-bad{border-color:#dc2626;background:#fef2f2}
+  .lead-warn{border-color:#d97706;background:#fffbeb}
+  .lead-mute{border-color:#9ca3af;background:#f9fafb}
+  .toc{display:flex;gap:3px;flex-wrap:wrap;align-items:center;
+    border-bottom:1px solid #e5e7eb;padding:12px 0 11px;margin:20px 0 10px;
+    position:sticky;top:0;background:#ffffff;z-index:9}
+  .toc a{font-size:13px;color:#4b5563;text-decoration:none;
+    padding:5px 12px;border-radius:999px;white-space:nowrap}
+  .toc a:hover{background:#f3f4f6;color:#1f2937}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .banner{background:#fef2f2;border:1px solid #dc2626;color:#dc2626;border-radius:8px;
+    padding:10px 14px;font-size:13px;margin-bottom:14px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+  .card{background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:14px}
+  .card .label{font-size:12px;color:#6b7280}
+  .card .value{font-size:26px;font-weight:600;line-height:1.2;margin:4px 0}
+  .card .sub{font-size:11px;color:#6b7280}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0 4px}
+  table.tight{width:auto;min-width:560px}
+  th,td{padding:8px 9px;border-bottom:1px solid #e5e7eb;text-align:left;vertical-align:middle}
+  th{font-size:11px;color:#6b7280;font-weight:500;background:#f9fafb;white-space:nowrap}
+  td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  td.pname{font-weight:600;white-space:nowrap}
+  td.barcell{width:96px;min-width:96px}
+  tr.group td{background:#f3f4f6;font-weight:600;font-size:12px}
+  .bad{color:#dc2626} .ok{color:#059669} .warn{color:#d97706} .mute{color:#6b7280}
+  .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;
+    border:1px solid currentColor}
+  .badge.bad{background:#fef2f2} .badge.ok{background:#ecfdf5}
+  .badge.warn{background:#fffbeb} .badge.mute{background:#f3f4f6}
+  .bar{display:block;width:100%;height:8px;background:#e5e7eb;border-radius:4px;overflow:hidden}
+  .bar .fill{display:block;height:100%;border-radius:4px}
+  .chart{margin:14px 0 4px;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px 4px}
+  .chart figcaption{font-size:12px;font-weight:600;margin-bottom:6px}
+  .ok-text{color:#059669;font-size:13px}
+  .attr-head{background:#f0f9ff;border-left:3px solid #2563eb;padding:8px 12px;
+    font-size:13px;border-radius:0 6px 6px 0;margin:6px 0 10px}
+  .tag{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;
+    background:#eef2f7;color:#374151;border:1px solid #e2e8f0;white-space:nowrap}
+  ul.notes{padding-left:18px;font-size:13px}
+  footer{margin-top:36px;border-top:1px solid #e5e7eb;padding-top:12px;
+    font-size:11px;color:#6b7280}
+</style></head>
+<body><div class="wrap">
+<header class="top">
+  <div><h1>质检日报看板</h1>
+    <div class="muted small">数据日期 2026-11-24　·　库内 22 天 / 3 个项目　·　数字与上游日报逐项对账</div></div>
+  <div class="muted small">生成于 2026-11-25 17:05</div>
+</header>
+<section class="lead lead-bad"><p class="lead-head">今天 101 通质检里有 27 条不通过，错误率 26.73%</p><p class="lead-sub">比近 7 天平均（12.42%）高 14.31 个百分点，明显变差</p></section>
+<nav class="toc"><a href="#overview">总览</a><a href="#trend">趋势</a><a href="#projects">分项目</a><a href="#attrib">归因</a><a href="#reasons">原因结构</a><a href="#metrics">派生指标</a><a href="#gate">质量闸门</a></nav>
+
+
+<section class="cards" id="overview">
+  <div class="card"><div class="label">质检量</div><div class="value">101</div>
+    <div class="sub">通 · 通过 71 / 不通过 27 / 待优化 3</div></div>
+  <div class="card"><div class="label">错误率</div><div class="value bad">26.73%</div>
+    <div class="sub">27 / 101 通 · 95% 区间 19.1%~36.1%</div></div>
+  <div class="card"><div class="label">近 7 天平均</div><div class="value">12.42%</div>
+    <div class="sub">今天比它 +14.31pp · <span class="badge bad" title="恶化(显著)">明显变差</span></div></div>
+  <div class="card"><div class="label">待质检</div><div class="value">1</div>
+    <div class="sub">条 · 还没人看，不计入错误率</div></div>
+</section>
+<h2 id="trend">近 14 天错误率（全部项目合计）</h2>
+<figure class="chart">
+<figcaption>全部项目 · 错误率趋势<span class="muted">　阴影为 95% 区间（早期样本少，区间天然宽）　虚线 = 近 7 天平均 12.42%</span></figcaption>
+<svg viewBox="0 0 660 200" width="100%" height="200" role="img">
+  <rect x="0" y="0" width="660" height="200" fill="#ffffff"/>
+  <line x1="46" y1="172.0" x2="648" y2="172.0" stroke="#e5e7eb"/><text x="40" y="175.5" text-anchor="end" font-size="10" fill="#6b7280">0%</text><line x1="46" y1="133.0" x2="648" y2="133.0" stroke="#e5e7eb"/><text x="40" y="136.5" text-anchor="end" font-size="10" fill="#6b7280">11%</text><line x1="46" y1="94.0" x2="648" y2="94.0" stroke="#e5e7eb"/><text x="40" y="97.5" text-anchor="end" font-size="10" fill="#6b7280">22%</text><line x1="46" y1="55.0" x2="648" y2="55.0" stroke="#e5e7eb"/><text x="40" y="58.5" text-anchor="end" font-size="10" fill="#6b7280">34%</text><line x1="46" y1="16.0" x2="648" y2="16.0" stroke="#e5e7eb"/><text x="40" y="19.5" text-anchor="end" font-size="10" fill="#6b7280">45%</text><line x1="46" y1="128.9" x2="648" y2="128.9" stroke="#6b7280" stroke-width="1" stroke-dasharray="4 3" opacity="0.75"/>
+  <polygon points="46.0,96.4 77.7,96.2 109.4,107.3 141.1,105.2 172.7,101.4 204.4,107.9 236.1,100.8 267.8,109.2 299.5,107.0 331.2,100.0 362.8,100.9 394.5,100.6 426.2,96.2 457.9,102.8 489.6,102.1 521.3,104.2 552.9,99.2 584.6,97.6 616.3,99.2 648.0,46.9 46.0,105.9 77.7,146.2 109.4,146.7 141.1,146.2 172.7,149.2 204.4,148.4 236.1,148.7 267.8,145.0 299.5,146.7 331.2,150.5 362.8,148.9 394.5,149.1 426.2,153.2 457.9,149.1 489.6,151.6 521.3,148.1 552.9,148.5 584.6,151.4 616.3,145.0 648.0,144.0" fill="#2563eb" opacity="0.10" stroke="none"/>
+  <polyline points="46.0,125.1 77.7,125.8 109.4,134.7 141.1,131.6 172.7,130.1 204.4,135.1 236.1,130.7 267.8,136.9 299.5,132.8 331.2,130.2 362.8,132.0 394.5,128.7 426.2,125.8 457.9,131.0 489.6,130.6 521.3,131.9 552.9,127.7 584.6,127.7 616.3,127.7 648.0,79.3" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linejoin="round"/>
+  <circle cx="46.0" cy="125.1" r="3" fill="#dc2626"><title>2026-10-28 错误率 13.54%（CI 8.1%~21.8%，不通过 13/96）</title></circle><circle cx="77.7" cy="125.8" r="3" fill="#dc2626"><title>2026-10-29 错误率 13.33%（CI 7.8%~21.9%，不通过 12/90）</title></circle><circle cx="109.4" cy="134.7" r="3" fill="#dc2626"><title>2026-10-30 错误率 10.75%（CI 5.9%~18.7%，不通过 10/93）</title></circle><circle cx="141.1" cy="131.6" r="3" fill="#dc2626"><title>2026-11-02 错误率 11.65%（CI 6.8%~19.3%，不通过 12/103）</title></circle><circle cx="172.7" cy="130.1" r="3" fill="#dc2626"><title>2026-11-03 错误率 12.09%（CI 6.9%~20.4%，不通过 11/91）</title></circle><circle cx="204.4" cy="135.1" r="3" fill="#dc2626"><title>2026-11-04 错误率 10.64%（CI 5.9%~18.5%，不通过 10/94）</title></circle><circle cx="236.1" cy="130.7" r="3" fill="#dc2626"><title>2026-11-05 错误率 11.90%（CI 6.6%~20.5%，不通过 10/84）</title></circle><circle cx="267.8" cy="136.9" r="3" fill="#dc2626"><title>2026-11-06 错误率 10.11%（CI 5.4%~18.1%，不通过 9/89）</title></circle><circle cx="299.5" cy="132.8" r="3" fill="#dc2626"><title>2026-11-09 错误率 11.32%（CI 6.6%~18.8%，不通过 12/106）</title></circle><circle cx="331.2" cy="130.2" r="3" fill="#dc2626"><title>2026-11-10 错误率 12.05%（CI 6.7%~20.8%，不通过 10/83）</title></circle><circle cx="362.8" cy="132.0" r="3" fill="#dc2626"><title>2026-11-11 错误率 11.54%（CI 6.2%~20.5%，不通过 9/78）</title></circle><circle cx="394.5" cy="128.7" r="3" fill="#dc2626"><title>2026-11-12 错误率 12.50%（CI 7.3%~20.6%，不通过 12/96）</title></circle><circle cx="426.2" cy="125.8" r="3" fill="#dc2626"><title>2026-11-13 错误率 13.33%（CI 7.8%~21.9%，不通过 12/90）</title></circle><circle cx="457.9" cy="131.0" r="3" fill="#dc2626"><title>2026-11-16 错误率 11.83%（CI 6.7%~19.9%，不通过 11/93）</title></circle><circle cx="489.6" cy="130.6" r="3" fill="#dc2626"><title>2026-11-17 错误率 11.96%（CI 6.8%~20.2%，不通过 11/92）</title></circle><circle cx="521.3" cy="131.9" r="3" fill="#dc2626"><title>2026-11-18 错误率 11.58%（CI 6.6%~19.6%，不通过 11/95）</title></circle><circle cx="552.9" cy="127.7" r="3" fill="#dc2626"><title>2026-11-19 错误率 12.77%（CI 7.5%~21.0%，不通过 12/94）</title></circle><circle cx="584.6" cy="127.7" r="3" fill="#dc2626"><title>2026-11-20 错误率 12.79%（CI 7.3%~21.5%，不通过 11/86）</title></circle><circle cx="616.3" cy="127.7" r="3" fill="#dc2626"><title>2026-11-23 错误率 12.77%（CI 7.5%~21.0%，不通过 12/94）</title></circle><circle cx="648.0" cy="79.3" r="3" fill="#dc2626"><title>2026-11-24 错误率 26.73%（CI 19.1%~36.1%，不通过 27/101）</title></circle>
+  <text x="46.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-28</text><text x="109.4" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-30</text><text x="172.7" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-03</text><text x="236.1" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-05</text><text x="299.5" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-09</text><text x="362.8" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-11</text><text x="426.2" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-13</text><text x="489.6" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-17</text><text x="552.9" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-19</text><text x="616.3" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-23</text><text x="648.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-24</text>
+</svg>
+</figure>
+<h2 id="projects">分项目</h2>
+<table><thead><tr><th>项目</th><th>质检量</th><th>不通过</th><th>占不通过</th><th>错误率</th><th>近 7 天</th>
+<th>差</th><th></th><th>稳健 z</th><th>判断</th></tr></thead><tbody><tr>
+  <td class="pname">项目A</td>
+  <td class="num">50</td>
+  <td class="num">19</td>
+  <td class="num muted">70%</td>
+  <td class="num"><b>38.00%</b><div class="muted small">CI 25.9%~51.8%</div></td>
+  <td class="num">7.37%</td>
+  <td class="num bad">+30.63pp</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#dc2626"></span></span></td>
+  <td class="num">+19.02<div class="muted small">异常偏高 · CUSUM 9.56σ</div></td>
+  <td><span class="badge bad" title="恶化(显著)">明显变差</span></td>
+</tr><tr>
+  <td class="pname">项目B</td>
+  <td class="num">31</td>
+  <td class="num">5</td>
+  <td class="num muted">19%</td>
+  <td class="num"><b>16.13%</b><div class="muted small">CI 7.1%~32.6%</div></td>
+  <td class="num">14.52%</td>
+  <td class="num bad">+1.61pp</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:42.4%;background:#dc2626"></span></span></td>
+  <td class="num">+1.22<div class="muted small">正常波动</div></td>
+  <td><span class="badge mute" title="持平">正常</span></td>
+</tr><tr>
+  <td class="pname">项目C</td>
+  <td class="num">20</td>
+  <td class="num">3</td>
+  <td class="num muted">11%</td>
+  <td class="num"><b>15.00%</b><div class="muted small">CI 5.2%~36.0%</div></td>
+  <td class="num">20.55%</td>
+  <td class="num ok">-5.55pp</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:39.5%;background:#059669"></span></span></td>
+  <td class="num">-4.05<div class="muted small">异常偏低</div></td>
+  <td><span class="badge mute" title="差异不显著">正常</span></td>
+</tr></tbody></table>
+<h3 class="muted">错峰对比 · 上周同日 2026-11-17（周一和周五班次结构不同，同日比更公平）</h3><table><thead><tr><th>项目</th><th>本周</th><th>上周同日</th><th>Δ</th></tr></thead><tbody><tr><td class="pname">项目A</td><td class="num">38.00%</td><td class="num">6.98%</td><td class="num bad">+31.02pp</td></tr><tr><td class="pname">项目B</td><td class="num">16.13%</td><td class="num">11.54%</td><td class="num bad">+4.59pp</td></tr><tr><td class="pname">项目C</td><td class="num">15.00%</td><td class="num">21.74%</td><td class="num ok">-6.74pp</td></tr></tbody></table><p class="muted small">这是单日对单日，参考用；和上面的判断不一致时，以上面的 7 天基线为准（单日样本小，更容易被偶然事件带偏）。</p>
+<h2 id="attrib">归因：差在哪几个原因上</h2>
+<p class="attr-head">项目A 恶化 30.6pp：原因甲 +13.9pp（整体+结构，43%→45%，样本足）、原因乙 +9.2pp（跟随整体，样本足）、原因丁 +3.8pp（新出现，样本少）；合计 +30.6pp</p><h3 class="muted">项目层 · 合计 +14.31pp（整体 Δ +14.31pp，残差 +0.00pp）</h3><table class="tight"><thead><tr><th>项目</th><th>今日不通过</th><th>基线不通过</th><th>贡献</th><th>占总 Δ</th></tr></thead><tbody><tr><td class="pname">项目A</td><td class="num">19</td><td class="num">23</td><td class="num bad">+15.24pp</td><td class="num muted">+106%</td></tr><tr><td class="pname">项目B</td><td class="num">5</td><td class="num">27</td><td class="num bad">+0.76pp</td><td class="num muted">+5%</td></tr><tr><td class="pname">项目C</td><td class="num">3</td><td class="num">30</td><td class="num ok">-1.69pp</td><td class="num muted">-12%</td></tr></tbody></table><p class="muted small">分母统一为当日全部质检量，单个项目的贡献 ≠ 它自己的 Δ。</p><h3 class="muted">项目A · 恶化 30.6pp</h3><table><thead><tr><th>原因</th><th>今日通话</th><th>贡献</th><th>整体效应</th><th>结构效应</th><th>占比<br><span class="muted small">基线→今日</span></th><th>判断</th><th>样本</th></tr></thead><tbody><tr><td>原因甲</td><td class="num">9</td><td class="num bad">+13.9pp</td><td class="num muted">+13.3</td><td class="num muted">+0.6</td><td class="num muted">43%→45%</td><td><span class="tag">整体+结构</span></td><td class="muted small">足</td></tr><tr><td>原因乙</td><td class="num">6</td><td class="num bad">+9.2pp</td><td class="num muted">+9.3</td><td class="num muted">-0.2</td><td class="num muted">30%→30%</td><td><span class="tag">跟随整体</span></td><td class="muted small">足</td></tr><tr><td>原因丁</td><td class="num">2</td><td class="num bad">+3.8pp</td><td class="num muted">+0.0</td><td class="num muted">+3.8</td><td class="num muted">0%→10%</td><td><span class="tag">新出现</span></td><td class="muted small">少</td></tr><tr><td>原因丙</td><td class="num">3</td><td class="num bad">+3.8pp</td><td class="num muted">+8.0</td><td class="num muted">-4.2</td><td class="num muted">26%→15%</td><td><span class="tag">跟随整体</span></td><td class="muted small">一般</td></tr></tbody></table><p class="muted small">项目B：<b>不下分解</b> —— 整体差异不显著（95% Wilson 区间重叠），此时把 Δ 拆到原因上属于过度解读，不排名</p><p class="muted small">项目C：<b>不下分解</b> —— 整体差异不显著（95% Wilson 区间重叠），此时把 Δ 拆到原因上属于过度解读，不排名</p><p class="muted small">整体效应 = 按基线结构分摊的整体变化；结构效应 = 该原因自身占比漂移带来的额外部分。「跟随整体」说明它只是被拖累，别在这个原因上找根因。</p>
+<h2 id="reasons">原因结构</h2>
+<table><thead><tr><th>分类</th><th>一级原因</th><th>涉及通话</th><th>占当日不通过</th><th></th>
+<th>较基线</th></tr></thead><tbody><tr class="group"><td colspan="6">项目A</td></tr><tr>
+  <td class="muted">分类一</td>
+  <td>原因甲</td>
+  <td class="num">9</td>
+  <td class="num">45.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#d97706"></span></span></td>
+  <td class="num bad">+1.5pp</td>
+</tr><tr>
+  <td class="muted">分类一</td>
+  <td>原因乙</td>
+  <td class="num">6</td>
+  <td class="num">30.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:66.7%;background:#d97706"></span></span></td>
+  <td class="num ok">-0.4pp</td>
+</tr><tr>
+  <td class="muted">分类二</td>
+  <td>原因丙</td>
+  <td class="num">3</td>
+  <td class="num">15.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:33.3%;background:#d97706"></span></span></td>
+  <td class="num ok">-11.1pp</td>
+</tr><tr>
+  <td class="muted">分类二</td>
+  <td>原因丁</td>
+  <td class="num">2</td>
+  <td class="num">10.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:22.2%;background:#d97706"></span></span></td>
+  <td class="num bad">+10.0pp</td>
+</tr><tr class="group"><td colspan="6">项目B</td></tr><tr>
+  <td class="muted">分类一</td>
+  <td>原因乙</td>
+  <td class="num">2</td>
+  <td class="num">40.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#d97706"></span></span></td>
+  <td class="num bad">+10.4pp</td>
+</tr><tr>
+  <td class="muted">分类一</td>
+  <td>原因甲</td>
+  <td class="num">2</td>
+  <td class="num">40.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#d97706"></span></span></td>
+  <td class="num ok">-4.4pp</td>
+</tr><tr>
+  <td class="muted">分类二</td>
+  <td>原因丙</td>
+  <td class="num">1</td>
+  <td class="num">20.0%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:50.0%;background:#d97706"></span></span></td>
+  <td class="num ok">-5.9pp</td>
+</tr><tr class="group"><td colspan="6">项目C</td></tr><tr>
+  <td class="muted">分类二</td>
+  <td>原因丙</td>
+  <td class="num">1</td>
+  <td class="num">33.3%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#d97706"></span></span></td>
+  <td class="num bad">+10.0pp</td>
+</tr><tr>
+  <td class="muted">分类一</td>
+  <td>原因乙</td>
+  <td class="num">1</td>
+  <td class="num">33.3%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#d97706"></span></span></td>
+  <td class="num ok">+0.0pp</td>
+</tr><tr>
+  <td class="muted">分类一</td>
+  <td>原因甲</td>
+  <td class="num">1</td>
+  <td class="num">33.3%</td>
+  <td class="barcell"><span class="bar"><span class="fill" style="width:100.0%;background:#d97706"></span></span></td>
+  <td class="num ok">-10.0pp</td>
+</tr></tbody></table>
+<h2 id="metrics">派生指标</h2>
+<table><thead><tr><th>指标</th><th>值</th><th>口径</th></tr></thead><tbody><tr class="group"><td colspan="3">项目A</td></tr><tr><td>错误率</td><td class="num">38.00%</td><td class="muted small">分母是质检量（通过+不通过+待优化），不含待质检</td></tr><tr><td>日环比</td><td class="num">+29.30pp</td><td class="muted small">与上一个有数日比，不是与自然日比</td></tr><tr><td>5日均错误率</td><td class="num">13.60%</td><td class="muted small">平滑单日噪声</td></tr><tr><td>近20日分位</td><td class="num">1.00</td><td class="muted small">0=历史最低，1=历史最高；比「涨了几个点」更能说明位置</td></tr><tr><td>20日 z 分数</td><td class="num">4.15</td><td class="muted small">与 20 日窗口的均值/标准差比，绝对值大于 2 才算偏离</td></tr><tr><td>5日趋势</td><td class="num">+27.21pp</td><td class="muted small">最小二乘斜率折算成 5 天累计变化（pp）</td></tr><tr><td>待质检占比</td><td class="num">0.00%</td><td class="muted small">导出完整性的代理指标，突然升高通常是导出不全</td></tr><tr><td>多标签系数</td><td class="num">1.05</td><td class="muted small">一条不通过挂几个原因，&gt;1.5 说明问题成串出现</td></tr><tr><td>5日均质检量</td><td class="num">47.40</td><td class="muted small">量能基线；量掉下来时错误率的波动会被放大</td></tr><tr class="group"><td colspan="3">项目B</td></tr><tr><td>错误率</td><td class="num">16.13%</td><td class="muted small">分母是质检量（通过+不通过+待优化），不含待质检</td></tr><tr><td>日环比</td><td class="num">+2.49pp</td><td class="muted small">与上一个有数日比，不是与自然日比</td></tr><tr><td>5日均错误率</td><td class="num">15.58%</td><td class="muted small">平滑单日噪声</td></tr><tr><td>近20日分位</td><td class="num">0.75</td><td class="muted small">0=历史最低，1=历史最高；比「涨了几个点」更能说明位置</td></tr><tr><td>20日 z 分数</td><td class="num">0.77</td><td class="muted small">与 20 日窗口的均值/标准差比，绝对值大于 2 才算偏离</td></tr><tr><td>5日趋势</td><td class="num">-1.64pp</td><td class="muted small">最小二乘斜率折算成 5 天累计变化（pp）</td></tr><tr><td>待质检占比</td><td class="num">0.00%</td><td class="muted small">导出完整性的代理指标，突然升高通常是导出不全</td></tr><tr><td>多标签系数</td><td class="num">1.00</td><td class="muted small">一条不通过挂几个原因，&gt;1.5 说明问题成串出现</td></tr><tr><td>5日均质检量</td><td class="num">26.80</td><td class="muted small">量能基线；量掉下来时错误率的波动会被放大</td></tr><tr class="group"><td colspan="3">项目C</td></tr><tr><td>错误率</td><td class="num">15.00%</td><td class="muted small">分母是质检量（通过+不通过+待优化），不含待质检</td></tr><tr><td>日环比</td><td class="num">-4.23pp</td><td class="muted small">与上一个有数日比，不是与自然日比</td></tr><tr><td>5日均错误率</td><td class="num">19.39%</td><td class="muted small">平滑单日噪声</td></tr><tr><td>近20日分位</td><td class="num">0.05</td><td class="muted small">0=历史最低，1=历史最高；比「涨了几个点」更能说明位置</td></tr><tr><td>20日 z 分数</td><td class="num">-2.20</td><td class="muted small">与 20 日窗口的均值/标准差比，绝对值大于 2 才算偏离</td></tr><tr><td>5日趋势</td><td class="num">-5.70pp</td><td class="muted small">最小二乘斜率折算成 5 天累计变化（pp）</td></tr><tr><td>待质检占比</td><td class="num">4.76%</td><td class="muted small">导出完整性的代理指标，突然升高通常是导出不全</td></tr><tr><td>多标签系数</td><td class="num">1.00</td><td class="muted small">一条不通过挂几个原因，&gt;1.5 说明问题成串出现</td></tr><tr><td>5日均质检量</td><td class="num">19.80</td><td class="muted small">量能基线；量掉下来时错误率的波动会被放大</td></tr></tbody></table>
+<h2 id="family">语言 / 版本维度</h2>
+<table><thead><tr><th>项目</th><th>语言</th><th>版本</th><th>质检量</th><th>不通过</th>
+<th>错误率</th><th>95% CI</th></tr></thead><tbody><tr>
+  <td class="pname">项目A</td>
+  <td>英语</td>
+  <td>新版本</td>
+  <td class="num">36</td>
+  <td class="num">14</td>
+  <td class="num">38.89%</td>
+  <td class="num muted">24.8%~55.1%</td>
+</tr><tr>
+  <td class="pname">项目A</td>
+  <td>西语</td>
+  <td>新版本</td>
+  <td class="num">9</td>
+  <td class="num">3</td>
+  <td class="num">33.33%</td>
+  <td class="num muted">12.1%~64.6%</td>
+</tr><tr>
+  <td class="pname">项目A</td>
+  <td>英语</td>
+  <td>缓存版本</td>
+  <td class="num">5</td>
+  <td class="num">2</td>
+  <td class="num">40.00%</td>
+  <td class="num muted">11.8%~76.9%</td>
+</tr><tr>
+  <td class="pname">项目B</td>
+  <td>英语</td>
+  <td>新版本</td>
+  <td class="num">22</td>
+  <td class="num">4</td>
+  <td class="num">18.18%</td>
+  <td class="num muted">7.3%~38.5%</td>
+</tr><tr>
+  <td class="pname">项目B</td>
+  <td>西语</td>
+  <td>新版本</td>
+  <td class="num">6</td>
+  <td class="num">1</td>
+  <td class="num">16.67%</td>
+  <td class="num muted">3.0%~56.4%</td>
+</tr><tr>
+  <td class="pname">项目B</td>
+  <td>英语</td>
+  <td>缓存版本</td>
+  <td class="num">3</td>
+  <td class="num">0</td>
+  <td class="num">0.00%</td>
+  <td class="num muted">0.0%~56.1%</td>
+</tr><tr>
+  <td class="pname">项目C</td>
+  <td>英语</td>
+  <td>新版本</td>
+  <td class="num">14</td>
+  <td class="num">2</td>
+  <td class="num">14.29%</td>
+  <td class="num muted">4.0%~39.9%</td>
+</tr><tr>
+  <td class="pname">项目C</td>
+  <td>西语</td>
+  <td>新版本</td>
+  <td class="num">4</td>
+  <td class="num">1</td>
+  <td class="num">25.00%</td>
+  <td class="num muted">4.6%~69.9%</td>
+</tr><tr>
+  <td class="pname">项目C</td>
+  <td>英语</td>
+  <td>缓存版本</td>
+  <td class="num">2</td>
+  <td class="num">0</td>
+  <td class="num">0.00%</td>
+  <td class="num muted">0.0%~65.8%</td>
+</tr></tbody></table>
+<h2 id="projtrend">分项目趋势</h2>
+<figure class="chart">
+<figcaption>项目A · 错误率趋势<span class="muted">　阴影为 95% 区间（早期样本少，区间天然宽）　虚线 = 近 7 天平均 7.37%</span></figcaption>
+<svg viewBox="0 0 660 200" width="100%" height="200" role="img">
+  <rect x="0" y="0" width="660" height="200" fill="#ffffff"/>
+  <line x1="46" y1="172.0" x2="648" y2="172.0" stroke="#e5e7eb"/><text x="40" y="175.5" text-anchor="end" font-size="10" fill="#6b7280">0%</text><line x1="46" y1="133.0" x2="648" y2="133.0" stroke="#e5e7eb"/><text x="40" y="136.5" text-anchor="end" font-size="10" fill="#6b7280">15%</text><line x1="46" y1="94.0" x2="648" y2="94.0" stroke="#e5e7eb"/><text x="40" y="97.5" text-anchor="end" font-size="10" fill="#6b7280">30%</text><line x1="46" y1="55.0" x2="648" y2="55.0" stroke="#e5e7eb"/><text x="40" y="58.5" text-anchor="end" font-size="10" fill="#6b7280">45%</text><line x1="46" y1="16.0" x2="648" y2="16.0" stroke="#e5e7eb"/><text x="40" y="19.5" text-anchor="end" font-size="10" fill="#6b7280">60%</text><line x1="46" y1="152.8" x2="648" y2="152.8" stroke="#6b7280" stroke-width="1" stroke-dasharray="4 3" opacity="0.75"/>
+  <polygon points="46.0,114.6 77.7,125.6 109.4,129.8 141.1,127.1 172.7,126.5 204.4,129.0 236.1,119.2 267.8,137.0 299.5,125.6 331.2,127.1 362.8,127.1 394.5,121.5 426.2,116.6 457.9,125.6 489.6,123.6 521.3,135.0 552.9,122.1 584.6,118.1 616.3,119.2 648.0,37.2 46.0,104.8 77.7,163.1 109.4,162.9 141.1,163.6 172.7,168.9 204.4,165.8 236.1,166.0 267.8,164.7 299.5,165.4 331.2,168.2 362.8,168.2 394.5,166.0 426.2,169.1 457.9,163.1 489.6,166.5 521.3,166.2 552.9,164.6 584.6,166.6 616.3,166.0 648.0,162.2" fill="#2563eb" opacity="0.10" stroke="none"/>
+  <polyline points="46.0,147.2 77.7,154.7 109.4,156.4 141.1,153.1 172.7,155.0 204.4,156.1 236.1,149.4 267.8,161.6 299.5,154.7 331.2,158.3 362.8,158.3 394.5,153.0 426.2,150.9 457.9,154.7 489.6,153.9 521.3,160.9 552.9,150.8 584.6,148.9 616.3,149.4 648.0,73.2" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linejoin="round"/>
+  <circle cx="46.0" cy="147.2" r="3" fill="#dc2626"><title>2026-10-28 错误率 9.52%（CI 3.8%~22.1%，不通过 4/42）</title></circle><circle cx="77.7" cy="154.7" r="3" fill="#dc2626"><title>2026-10-29 错误率 6.67%（CI 2.3%~17.9%，不通过 3/45）</title></circle><circle cx="109.4" cy="156.4" r="3" fill="#dc2626"><title>2026-10-30 错误率 6.00%（CI 2.1%~16.2%，不通过 3/50）</title></circle><circle cx="141.1" cy="153.1" r="3" fill="#dc2626"><title>2026-11-02 错误率 7.27%（CI 2.9%~17.3%，不通过 4/55）</title></circle><circle cx="172.7" cy="155.0" r="3" fill="#dc2626"><title>2026-11-03 错误率 6.52%（CI 2.2%~17.5%，不通过 3/46）</title></circle><circle cx="204.4" cy="156.1" r="3" fill="#dc2626"><title>2026-11-04 错误率 6.12%（CI 2.1%~16.5%，不通过 3/49）</title></circle><circle cx="236.1" cy="149.4" r="3" fill="#dc2626"><title>2026-11-05 错误率 8.70%（CI 3.4%~20.3%，不通过 4/46）</title></circle><circle cx="267.8" cy="161.6" r="3" fill="#dc2626"><title>2026-11-06 错误率 4.00%（CI 1.1%~13.5%，不通过 2/50）</title></circle><circle cx="299.5" cy="154.7" r="3" fill="#dc2626"><title>2026-11-09 错误率 6.67%（CI 2.3%~17.9%，不通过 3/45）</title></circle><circle cx="331.2" cy="158.3" r="3" fill="#dc2626"><title>2026-11-10 错误率 5.26%（CI 1.5%~17.3%，不通过 2/38）</title></circle><circle cx="362.8" cy="158.3" r="3" fill="#dc2626"><title>2026-11-11 错误率 5.26%（CI 1.5%~17.3%，不通过 2/38）</title></circle><circle cx="394.5" cy="153.0" r="3" fill="#dc2626"><title>2026-11-12 错误率 7.32%（CI 2.5%~19.4%，不通过 3/41）</title></circle><circle cx="426.2" cy="150.9" r="3" fill="#dc2626"><title>2026-11-13 错误率 8.11%（CI 2.8%~21.3%，不通过 3/37）</title></circle><circle cx="457.9" cy="154.7" r="3" fill="#dc2626"><title>2026-11-16 错误率 6.67%（CI 2.3%~17.9%，不通过 3/45）</title></circle><circle cx="489.6" cy="153.9" r="3" fill="#dc2626"><title>2026-11-17 错误率 6.98%（CI 2.4%~18.6%，不通过 3/43）</title></circle><circle cx="521.3" cy="160.9" r="3" fill="#dc2626"><title>2026-11-18 错误率 4.26%（CI 1.2%~14.2%，不通过 2/47）</title></circle><circle cx="552.9" cy="150.8" r="3" fill="#dc2626"><title>2026-11-19 错误率 8.16%（CI 3.2%~19.2%，不通过 4/49）</title></circle><circle cx="584.6" cy="148.9" r="3" fill="#dc2626"><title>2026-11-20 错误率 8.89%（CI 3.5%~20.7%，不通过 4/45）</title></circle><circle cx="616.3" cy="149.4" r="3" fill="#dc2626"><title>2026-11-23 错误率 8.70%（CI 3.4%~20.3%，不通过 4/46）</title></circle><circle cx="648.0" cy="73.2" r="3" fill="#dc2626"><title>2026-11-24 错误率 38.00%（CI 25.9%~51.8%，不通过 19/50）</title></circle>
+  <text x="46.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-28</text><text x="109.4" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-30</text><text x="172.7" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-03</text><text x="236.1" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-05</text><text x="299.5" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-09</text><text x="362.8" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-11</text><text x="426.2" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-13</text><text x="489.6" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-17</text><text x="552.9" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-19</text><text x="616.3" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-23</text><text x="648.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-24</text>
+</svg>
+</figure><figure class="chart">
+<figcaption>项目B · 错误率趋势<span class="muted">　阴影为 95% 区间（早期样本少，区间天然宽）　虚线 = 近 7 天平均 14.52%</span></figcaption>
+<svg viewBox="0 0 660 200" width="100%" height="200" role="img">
+  <rect x="0" y="0" width="660" height="200" fill="#ffffff"/>
+  <line x1="46" y1="172.0" x2="648" y2="172.0" stroke="#e5e7eb"/><text x="40" y="175.5" text-anchor="end" font-size="10" fill="#6b7280">0%</text><line x1="46" y1="133.0" x2="648" y2="133.0" stroke="#e5e7eb"/><text x="40" y="136.5" text-anchor="end" font-size="10" fill="#6b7280">11%</text><line x1="46" y1="94.0" x2="648" y2="94.0" stroke="#e5e7eb"/><text x="40" y="97.5" text-anchor="end" font-size="10" fill="#6b7280">22%</text><line x1="46" y1="55.0" x2="648" y2="55.0" stroke="#e5e7eb"/><text x="40" y="58.5" text-anchor="end" font-size="10" fill="#6b7280">34%</text><line x1="46" y1="16.0" x2="648" y2="16.0" stroke="#e5e7eb"/><text x="40" y="19.5" text-anchor="end" font-size="10" fill="#6b7280">45%</text><line x1="46" y1="121.7" x2="648" y2="121.7" stroke="#6b7280" stroke-width="1" stroke-dasharray="4 3" opacity="0.75"/>
+  <polygon points="46.0,64.5 77.7,52.8 109.4,69.1 141.1,66.1 172.7,43.3 204.4,68.2 236.1,60.6 267.8,51.9 299.5,79.7 331.2,66.1 362.8,48.6 394.5,66.1 426.2,66.1 457.9,62.8 489.6,71.6 521.3,55.6 552.9,47.7 584.6,59.4 616.3,56.4 648.0,58.9 46.0,147.4 77.7,155.5 109.4,151.5 141.1,148.8 172.7,146.6 204.4,158.1 236.1,152.2 267.8,152.9 299.5,152.9 331.2,144.7 362.8,152.9 394.5,155.8 426.2,149.8 457.9,156.3 489.6,157.6 521.3,147.8 552.9,152.9 584.6,153.6 616.3,142.1 648.0,156.9" fill="#2563eb" opacity="0.10" stroke="none"/>
+  <polyline points="46.0,128.7 77.7,109.0 109.4,125.8 141.1,124.2 172.7,111.7 204.4,130.4 236.1,126.8 267.8,116.5 299.5,131.2 331.2,124.2 362.8,110.1 394.5,124.2 426.2,124.2 457.9,122.5 489.6,132.0 521.3,114.2 552.9,114.2 584.6,120.6 616.3,124.7 648.0,116.1" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linejoin="round"/>
+  <circle cx="46.0" cy="128.7" r="3" fill="#dc2626"><title>2026-10-28 错误率 12.50%（CI 4.3%~31.0%，不通过 3/24）</title></circle><circle cx="77.7" cy="109.0" r="3" fill="#dc2626"><title>2026-10-29 错误率 18.18%（CI 8.6%~34.4%，不通过 6/33）</title></circle><circle cx="109.4" cy="125.8" r="3" fill="#dc2626"><title>2026-10-30 错误率 13.33%（CI 5.3%~29.7%，不通过 4/30）</title></circle><circle cx="141.1" cy="124.2" r="3" fill="#dc2626"><title>2026-11-02 错误率 13.79%（CI 5.5%~30.6%，不通过 4/29）</title></circle><circle cx="172.7" cy="111.7" r="3" fill="#dc2626"><title>2026-11-03 错误率 17.39%（CI 7.0%~37.1%，不通过 4/23）</title></circle><circle cx="204.4" cy="130.4" r="3" fill="#dc2626"><title>2026-11-04 错误率 12.00%（CI 4.2%~30.0%，不通过 3/25）</title></circle><circle cx="236.1" cy="126.8" r="3" fill="#dc2626"><title>2026-11-05 错误率 13.04%（CI 4.5%~32.1%，不通过 3/23）</title></circle><circle cx="267.8" cy="116.5" r="3" fill="#dc2626"><title>2026-11-06 错误率 16.00%（CI 6.4%~34.7%，不通过 4/25）</title></circle><circle cx="299.5" cy="131.2" r="3" fill="#dc2626"><title>2026-11-09 错误率 11.76%（CI 4.7%~26.6%，不通过 4/34）</title></circle><circle cx="331.2" cy="124.2" r="3" fill="#dc2626"><title>2026-11-10 错误率 13.79%（CI 5.5%~30.6%，不通过 4/29）</title></circle><circle cx="362.8" cy="110.1" r="3" fill="#dc2626"><title>2026-11-11 错误率 17.86%（CI 7.9%~35.6%，不通过 5/28）</title></circle><circle cx="394.5" cy="124.2" r="3" fill="#dc2626"><title>2026-11-12 错误率 13.79%（CI 5.5%~30.6%，不通过 4/29）</title></circle><circle cx="426.2" cy="124.2" r="3" fill="#dc2626"><title>2026-11-13 错误率 13.79%（CI 5.5%~30.6%，不通过 4/29）</title></circle><circle cx="457.9" cy="122.5" r="3" fill="#dc2626"><title>2026-11-16 错误率 14.29%（CI 5.7%~31.5%，不通过 4/28）</title></circle><circle cx="489.6" cy="132.0" r="3" fill="#dc2626"><title>2026-11-17 错误率 11.54%（CI 4.0%~29.0%，不通过 3/26）</title></circle><circle cx="521.3" cy="114.2" r="3" fill="#dc2626"><title>2026-11-18 错误率 16.67%（CI 7.3%~33.6%，不通过 5/30）</title></circle><circle cx="552.9" cy="114.2" r="3" fill="#dc2626"><title>2026-11-19 错误率 16.67%（CI 6.7%~35.9%，不通过 4/24）</title></circle><circle cx="584.6" cy="120.6" r="3" fill="#dc2626"><title>2026-11-20 错误率 14.81%（CI 5.9%~32.5%，不通过 4/27）</title></circle><circle cx="616.3" cy="124.7" r="3" fill="#dc2626"><title>2026-11-23 错误率 13.64%（CI 4.7%~33.3%，不通过 3/22）</title></circle><circle cx="648.0" cy="116.1" r="3" fill="#dc2626"><title>2026-11-24 错误率 16.13%（CI 7.1%~32.6%，不通过 5/31）</title></circle>
+  <text x="46.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-28</text><text x="109.4" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-30</text><text x="172.7" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-03</text><text x="236.1" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-05</text><text x="299.5" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-09</text><text x="362.8" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-11</text><text x="426.2" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-13</text><text x="489.6" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-17</text><text x="552.9" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-19</text><text x="616.3" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-23</text><text x="648.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-24</text>
+</svg>
+</figure><figure class="chart">
+<figcaption>项目C · 错误率趋势<span class="muted">　阴影为 95% 区间（早期样本少，区间天然宽）　虚线 = 近 7 天平均 20.55%</span></figcaption>
+<svg viewBox="0 0 660 200" width="100%" height="200" role="img">
+  <rect x="0" y="0" width="660" height="200" fill="#ffffff"/>
+  <line x1="46" y1="172.0" x2="648" y2="172.0" stroke="#e5e7eb"/><text x="40" y="175.5" text-anchor="end" font-size="10" fill="#6b7280">0%</text><line x1="46" y1="133.0" x2="648" y2="133.0" stroke="#e5e7eb"/><text x="40" y="136.5" text-anchor="end" font-size="10" fill="#6b7280">16%</text><line x1="46" y1="94.0" x2="648" y2="94.0" stroke="#e5e7eb"/><text x="40" y="97.5" text-anchor="end" font-size="10" fill="#6b7280">32%</text><line x1="46" y1="55.0" x2="648" y2="55.0" stroke="#e5e7eb"/><text x="40" y="58.5" text-anchor="end" font-size="10" fill="#6b7280">49%</text><line x1="46" y1="16.0" x2="648" y2="16.0" stroke="#e5e7eb"/><text x="40" y="19.5" text-anchor="end" font-size="10" fill="#6b7280">65%</text><line x1="46" y1="122.7" x2="648" y2="122.7" stroke="#6b7280" stroke-width="1" stroke-dasharray="4 3" opacity="0.75"/>
+  <polygon points="46.0,82.5 77.7,44.2 109.4,51.4 141.1,68.0 172.7,79.6 204.4,72.2 236.1,63.6 267.8,57.8 299.5,83.9 331.2,53.2 362.8,64.5 394.5,81.1 426.2,74.9 457.9,72.2 489.6,71.4 521.3,63.5 552.9,76.0 584.6,57.8 616.3,81.1 648.0,85.5 46.0,159.4 77.7,151.6 109.4,153.8 141.1,153.6 172.7,150.4 204.4,148.8 236.1,152.6 267.8,149.8 299.5,151.6 331.2,160.7 362.8,147.6 394.5,152.4 426.2,153.8 457.9,155.1 489.6,152.6 521.3,154.5 552.9,151.6 584.6,152.4 616.3,150.7 648.0,149.2" fill="#2563eb" opacity="0.10" stroke="none"/>
+  <polyline points="46.0,124.0 77.7,112.0 109.4,116.6 141.1,121.5 172.7,128.4 204.4,124.0 236.1,124.0 267.8,120.6 299.5,127.6 331.2,112.0 362.8,132.0 394.5,125.8 426.2,122.0 457.9,124.0 489.6,119.8 521.3,118.7 552.9,126.3 584.6,120.6 616.3,125.8 648.0,136.0" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linejoin="round"/>
+  <circle cx="46.0" cy="124.0" r="3" fill="#dc2626"><title>2026-10-28 错误率 20.00%（CI 9.5%~37.3%，不通过 6/30）</title></circle><circle cx="77.7" cy="112.0" r="3" fill="#dc2626"><title>2026-10-29 错误率 25.00%（CI 8.9%~53.2%，不通过 3/12）</title></circle><circle cx="109.4" cy="116.6" r="3" fill="#dc2626"><title>2026-10-30 错误率 23.08%（CI 8.2%~50.3%，不通过 3/13）</title></circle><circle cx="141.1" cy="121.5" r="3" fill="#dc2626"><title>2026-11-02 错误率 21.05%（CI 8.5%~43.3%，不通过 4/19）</title></circle><circle cx="172.7" cy="128.4" r="3" fill="#dc2626"><title>2026-11-03 错误率 18.18%（CI 7.3%~38.5%，不通过 4/22）</title></circle><circle cx="204.4" cy="124.0" r="3" fill="#dc2626"><title>2026-11-04 错误率 20.00%（CI 8.1%~41.6%，不通过 4/20）</title></circle><circle cx="236.1" cy="124.0" r="3" fill="#dc2626"><title>2026-11-05 错误率 20.00%（CI 7.0%~45.2%，不通过 3/15）</title></circle><circle cx="267.8" cy="120.6" r="3" fill="#dc2626"><title>2026-11-06 错误率 21.43%（CI 7.6%~47.6%，不通过 3/14）</title></circle><circle cx="299.5" cy="127.6" r="3" fill="#dc2626"><title>2026-11-09 错误率 18.52%（CI 8.2%~36.7%，不通过 5/27）</title></circle><circle cx="331.2" cy="112.0" r="3" fill="#dc2626"><title>2026-11-10 错误率 25.00%（CI 10.2%~49.5%，不通过 4/16）</title></circle><circle cx="362.8" cy="132.0" r="3" fill="#dc2626"><title>2026-11-11 错误率 16.67%（CI 4.7%~44.8%，不通过 2/12）</title></circle><circle cx="394.5" cy="125.8" r="3" fill="#dc2626"><title>2026-11-12 错误率 19.23%（CI 8.5%~37.9%，不通过 5/26）</title></circle><circle cx="426.2" cy="122.0" r="3" fill="#dc2626"><title>2026-11-13 错误率 20.83%（CI 9.2%~40.5%，不通过 5/24）</title></circle><circle cx="457.9" cy="124.0" r="3" fill="#dc2626"><title>2026-11-16 错误率 20.00%（CI 8.1%~41.6%，不通过 4/20）</title></circle><circle cx="489.6" cy="119.8" r="3" fill="#dc2626"><title>2026-11-17 错误率 21.74%（CI 9.7%~41.9%，不通过 5/23）</title></circle><circle cx="521.3" cy="118.7" r="3" fill="#dc2626"><title>2026-11-18 错误率 22.22%（CI 9.0%~45.2%，不通过 4/18）</title></circle><circle cx="552.9" cy="126.3" r="3" fill="#dc2626"><title>2026-11-19 错误率 19.05%（CI 7.7%~40.0%，不通过 4/21）</title></circle><circle cx="584.6" cy="120.6" r="3" fill="#dc2626"><title>2026-11-20 错误率 21.43%（CI 7.6%~47.6%，不通过 3/14）</title></circle><circle cx="616.3" cy="125.8" r="3" fill="#dc2626"><title>2026-11-23 错误率 19.23%（CI 8.5%~37.9%，不通过 5/26）</title></circle><circle cx="648.0" cy="136.0" r="3" fill="#dc2626"><title>2026-11-24 错误率 15.00%（CI 5.2%~36.0%，不通过 3/20）</title></circle>
+  <text x="46.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-28</text><text x="109.4" y="192" text-anchor="middle" font-size="9" fill="#6b7280">10-30</text><text x="172.7" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-03</text><text x="236.1" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-05</text><text x="299.5" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-09</text><text x="362.8" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-11</text><text x="426.2" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-13</text><text x="489.6" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-17</text><text x="552.9" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-19</text><text x="616.3" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-23</text><text x="648.0" y="192" text-anchor="middle" font-size="9" fill="#6b7280">11-24</text>
+</svg>
+</figure>
+<h2 id="gate">质量闸门</h2>
+<table><thead><tr><th>检查</th><th>级别</th><th></th><th>说明</th></tr></thead><tbody><tr><td class="mono">recon.matches_daily_report</td><td class="muted">error</td><td class="ok">✓</td><td>与日报逐项一致</td></tr><tr><td class="mono">fact.status_sum</td><td class="muted">error</td><td class="ok">✓</td><td>通过+不通过+待优化 = 质检量</td></tr><tr><td class="mono">fact.records_within_rows</td><td class="muted">error</td><td class="ok">✓</td><td>去重后条数 ≤ 原始行数</td></tr><tr><td class="mono">calendar.weekday_coverage</td><td class="muted">warn</td><td class="ok">✓</td><td>近两周无明显缺口</td></tr><tr><td class="mono">sample.size</td><td class="muted">warn</td><td class="ok">✓</td><td>各项目样本量够</td></tr><tr><td class="mono">pending.ratio</td><td class="muted">warn</td><td class="ok">✓</td><td>待质检占比正常</td></tr><tr><td class="mono">reason.labeled</td><td class="muted">warn</td><td class="ok">✓</td><td>原因标注率正常</td></tr></tbody></table>
+<h2 id="quality">数据质量</h2>
+<ul class="notes"><li>累积漂移（CUSUM）：项目A 自 2026-11-24 起向上漂移，当前累积 9.56σ（峰值 9.56σ，阈值 4.0σ），已持续 1 个有数日</li></ul>
+<h3 class="muted">与日报对账</h3>
+<p class="ok-text">与上游日报逐项对账全部一致。</p>
+<footer>
+<strong>怎么看这一页</strong>　最上面那句话是结论，下面都是证据。判断只有四种：
+好转 / 变差 / 正常（差异在统计误差内）/ 样本少（不够下结论）。<br>
+「pp」= 百分点，<b>27.73pp</b> 就是高出 <b>27.73 个百分点</b>。
+「错误率」= 不通过 ÷ 质检量；质检量 = 通过 + 不通过 + 待优化，还没人看的「待质检」不算。
+一条通话可以同时挂业务和基建标签，所以两类的数加起来会大于不通过条数。<br>
+本页数字由原始导出重算，并与「每日 case 总结」逐项对账；对不上时顶部会标红。
+</footer>
+</div></body></html>

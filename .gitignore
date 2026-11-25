@@ -38,5 +38,12 @@ dist/
 .DS_Store
 Thumbs.db
 
+# 指标库与看板产物（跑一次就有，不进仓库）
+quant/data/
+quant/out/
+*.db
+*.db-wal
+*.db-shm
+
 # 基准测试生成的数据集池（上千个 CSV，不入库）
 bench/work/
