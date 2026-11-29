@@ -91,19 +91,26 @@ def _spark(closes: list[float], width: int = 88, height: int = 22,
             f'stroke-width="1.5" stroke-linejoin="round"/></svg>')
 
 
-def _normalized(series: dict[str, list[float]], width: int = 660, height: int = 220) -> str:
-    """归一化走势：每个标的以区间首日 = 100，比「谁涨得多」而不是比价格高低。"""
-    series = {k: v for k, v in series.items() if len(v) >= 2}
-    if not series:
+def _normalized(series: dict[str, list[float | None]], width: int = 660, height: int = 220) -> str:
+    """归一化走势：每个标的以首个正收盘价 = 100，支持公共日期轴对齐与缺失断点。"""
+    rebased: dict[str, list[float | None]] = {}
+    for k, vals in series.items():
+        base = next((c for c in vals if c is not None and math.isfinite(c) and c > 0), None)
+        if base is None:
+            continue
+        pts_norm = [(c / base * 100.0) if (c is not None and math.isfinite(c) and c > 0) else None
+                    for c in vals]
+        if sum(1 for p in pts_norm if p is not None) >= 2:
+            rebased[k] = pts_norm
+    if not rebased:
         return '<p class="muted">暂无序列</p>'
 
-    rebased = {k: [c / v[0] * 100 for c in v] for k, v in series.items()}
-    all_vals = [x for v in rebased.values() for x in v]
+    all_vals = [x for v in rebased.values() for x in v if x is not None]
     lo, hi = min(all_vals), max(all_vals)
     pad = max(0.6, (hi - lo) * 0.08)
     lo, hi = lo - pad, hi + pad
 
-    pad_l, pad_r, pad_t, pad_b = 40, 78, 10, 22
+    pad_l, pad_r, pad_t, pad_b = 40, 110, 10, 22
     inner_w, inner_h = width - pad_l - pad_r, height - pad_t - pad_b
 
     def y(v: float) -> float:
@@ -122,14 +129,23 @@ def _normalized(series: dict[str, list[float]], width: int = 660, height: int = 
     for i, (name, vals) in enumerate(rebased.items()):
         color = PALETTE[i % len(PALETTE)]
         step = inner_w / max(len(vals) - 1, 1)
-        pts = " ".join(f"{pad_l + j * step:.1f},{y(v):.1f}" for j, v in enumerate(vals))
-        lines.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
-                     f'stroke-width="1.7" stroke-linejoin="round" opacity="0.92"/>')
+        path_cmds: list[str] = []
+        in_seg = False
+        for j, v in enumerate(vals):
+            if v is None:
+                in_seg = False
+                continue
+            cmd = "L" if in_seg else "M"
+            path_cmds.append(f"{cmd}{pad_l + j * step:.1f},{y(v):.1f}")
+            in_seg = True
+        if path_cmds:
+            lines.append(f'<path d="{" ".join(path_cmds)}" fill="none" stroke="{color}" '
+                         f'stroke-width="1.7" stroke-linejoin="round" opacity="0.92"/>')
         ly = 14 + i * 13
         legend.append(f'<rect x="{width - pad_r + 8}" y="{ly - 6}" width="8" height="8" '
                       f'fill="{color}" rx="2"/>')
         legend.append(f'<text x="{width - pad_r + 21}" y="{ly + 1.5}" font-size="9.5" '
-                      f'fill="{C_MUTED}">{html.escape(name)}</text>')
+                      f'fill="{C_MUTED}">{html.escape(name, quote=True)}</text>')
 
     return f"""<figure class="chart">
 <svg viewBox="0 0 {width} {height}" width="100%" height="{height}" role="img">
@@ -204,14 +220,15 @@ def render_html(brief) -> str:
             ("最强 / 最弱",
              f"{(brief.best.pct_chg if brief.best else 0):+.2f}% / "
              f"{(brief.worst.pct_chg if brief.worst else 0):+.2f}%", "",
-             f"{(brief.best.name if brief.best else '')} / {(brief.worst.name if brief.worst else '')}"),
+             f"{html.escape((brief.best.name or brief.best.symbol) if brief.best else '', quote=True)} / "
+             f"{html.escape((brief.worst.name or brief.worst.symbol) if brief.worst else '', quote=True)}"),
         ])
 
     rows = ""
     for s in brief.stats:
         spark = _spark(s.spark, color=C_UP if s.pct_chg > 0 else C_DOWN)
         rows += f"""<tr>
-  <td class="pname">{html.escape(s.name or s.symbol)}<div class="muted small">{s.symbol}</div></td>
+  <td class="pname">{html.escape(s.name or s.symbol, quote=True)}<div class="muted small">{html.escape(s.symbol, quote=True)}</div></td>
   <td class="num">{_num(s.close)}</td>
   <td class="num {_sign_cls(s.pct_chg)}"><b>{_pct(s.pct_chg)}</b></td>
   <td class="num {_sign_cls(None if s.ret5 is None else s.ret5 * 100)}">{_pct(None if s.ret5 is None else s.ret5 * 100)}</td>
@@ -222,10 +239,25 @@ def render_html(brief) -> str:
   <td class="num muted">{_pct(None if s.vol20 is None else s.vol20 * 100, 1)}</td>
   <td class="barcell">{spark}</td>
   <td><span class="tag {_sign_cls(s.pct_chg) if s.verdict != '正常波动' else ''}"
-      title="{html.escape(s.note)}">{html.escape(s.verdict)}</span></td>
+      title="{html.escape(s.note, quote=True)}">{html.escape(s.verdict, quote=True)}</span></td>
 </tr>"""
 
-    chart_series = {f"{s.name or s.symbol}": s.spark for s in brief.stats}
+    # 按共享日期轴对齐曲线（防止不同长度/停牌导致日期错位），同名标的带代码防覆盖
+    name_counts: dict[str, int] = {}
+    for s in brief.stats:
+        label = s.name or s.symbol
+        name_counts[label] = name_counts.get(label, 0) + 1
+    all_dates = sorted({d for s in brief.stats for d in getattr(s, "spark_dates", [])})
+    chart_series: dict[str, list[float | None]] = {}
+    for s in brief.stats:
+        base_label = s.name or s.symbol
+        key = f"{base_label}({s.symbol})" if name_counts.get(base_label, 0) > 1 else base_label
+        s_dates = getattr(s, "spark_dates", [])
+        if all_dates and len(s_dates) == len(s.spark):
+            by_d = dict(zip(s_dates, s.spark))
+            chart_series[key] = [by_d.get(d) for d in all_dates]
+        else:
+            chart_series[key] = list(s.spark)
     chart = _normalized(chart_series)
 
     # 检查表只列没通过的 —— 8 标的 × 6 项 = 48 行全过也列出来，看板会被淹掉

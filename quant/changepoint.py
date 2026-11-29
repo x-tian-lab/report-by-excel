@@ -54,27 +54,26 @@ def detect(series: list, window: int = 7, k: float = 0.5, h: float = 4.0,
     peak = 0.0
     first = None
     peak_at = None
-    peak_sd = FLOOR_SD
-    last_sd = FLOOR_SD
     for idx, (i, v) in enumerate(points):
         if idx < window:
             continue
         ref = [v2 for _, v2 in points[idx - window:idx]]
         mu = _median(ref)
         sd = max(_robust_sd(ref), FLOOR_SD)
-        last_sd = sd
-        s = max(0.0, s + (v - mu - k * sd))
+        # 按当期 σ 标准化后再累加，避免后期波动收窄放大历史未标准化差值或出现 current > peak
+        z_t = (v - mu) / sd
+        s = max(0.0, s + (z_t - k))
         if s > peak:
-            peak, peak_at, peak_sd = s, i, sd
-        if first is None and s > h * sd:
+            peak, peak_at = s, i
+        if first is None and s > h:
             first = i
 
     return {
         "triggered": first is not None,
         "index": first,
         "peak_index": peak_at,
-        "score": round(peak / peak_sd, 2) if peak_sd else 0.0,      # 峰值（σ）
-        "current": round(s / last_sd, 2) if last_sd else 0.0,       # 当前累积（σ）
+        "score": round(peak, 2),       # 峰值（σ）
+        "current": round(s, 2),        # 当前累积（σ），恒 ≤ score
         "k": k,
         "h": h,
         "window": window,

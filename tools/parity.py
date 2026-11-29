@@ -49,6 +49,7 @@ PRICE_FIELDS = ("open", "high", "low", "close")
 TOL_CENT = 0.005        # 绝对容差：一分钱以内算「小数位差异」
 TOL_REL = 1e-4          # 相对容差：万分之一（指数点位大，按比例给余量）
 TOL_PCT = 0.01          # 涨跌幅容差：0.01 个百分点
+TOL_VOL_RATIO = 0.05    # 成交额中位数比值容差（±5%）
 NEAR_WINDOW = 20        # 「近期」窗口：最近 20 个交易日。指标最长的回看窗口也就 20 日
 
 
@@ -104,11 +105,16 @@ def compare(a: dict, b: dict) -> dict:
             worst = 0.0
             ok = True
             for f in PRICE_FIELDS:
-                if x.get(f) is None or y.get(f) is None:
+                xv, yv = x.get(f), y.get(f)
+                if xv is None and yv is None:
                     continue
-                if not same_price(x[f], y[f]):
+                if xv is None or yv is None:
                     ok = False
-                    worst = max(worst, abs(x[f] - y[f]) / max(abs(x[f]), abs(y[f]), 1e-9))
+                    worst = max(worst, 1.0)
+                    continue
+                if not same_price(xv, yv):
+                    ok = False
+                    worst = max(worst, abs(xv - yv) / max(abs(xv), abs(yv), 1e-9))
             exact += ok
             if not ok:
                 bad += 1
@@ -118,11 +124,14 @@ def compare(a: dict, b: dict) -> dict:
                               **{f: (x.get(f), y.get(f)) for f in PRICE_FIELDS},
                               "rel": round(worst, 6)})
 
-            if x.get("pct_chg") is not None and y.get("pct_chg") is not None:
-                dp = abs(x["pct_chg"] - y["pct_chg"])
+            px, py = x.get("pct_chg"), y.get("pct_chg")
+            if px is not None and py is not None:
+                dp = abs(px - py)
                 max_pct = max(max_pct, dp)
                 if dp > TOL_PCT:
                     pct_bad += 1
+            elif (px is None) != (py is None):
+                pct_bad += 1
 
         # 量能：最近 20 个共同交易日的成交额中位数比值（1.000 = 同单位同量级）
         aa = [ra[d]["amount"] for d in common[-20:] if ra[d].get("amount")]
@@ -148,24 +157,24 @@ def compare(a: dict, b: dict) -> dict:
     return out
 
 
-def verdict(row: dict) -> str:
-    """判词。三档：能不能换源、能不能拼历史、要不要报警。
+def _vol_ratio_ok(ratio: float | None) -> bool:
+    return ratio is None or abs(ratio - 1.0) <= TOL_VOL_RATIO
 
-    只看全区间一致率会误判：东财和 baostock 的前复权价在**除权日之前**差 1%，
-    但除权日之后两源归一到同一基准、逐根完全一致。这种差异不该判成「数据源不同」——
-    它只说明「历史段落别混着用」。所以单独看最近 20 个交易日。
-    """
+
+def verdict(row: dict) -> str:
+    """判词：先看涨跌幅与成交额量级（原始数据是否不同），再看价格与近期窗口。"""
     if row["common"] == 0:
         return "无可比数据"
+    if row["pct_bad"] > 0:
+        return f"原始数据不同（涨跌幅 {row['pct_bad']} 根不符，最大差 {row['max_pct']:.2f}pp，不可换源）"
+    if not _vol_ratio_ok(row.get("vol_ratio")):
+        return f"原始数据不同（成交额比值 {row['vol_ratio']:.3f} 偏离 1.0，不可换源）"
     near_bad, near_n = row.get("near_bad", 0), row.get("near_n", 0)
     if row["bad"] == 0:
         return "完全一致（可直接换源）"
     if near_bad > 0:
         return f"近期就不一致（近 {near_n} 日 {near_bad} 根不符，不可换源）"
-    if row["pct_bad"] == 0:
-        return f"复权口径差异（涨幅全一致，价差≤{row['max_rel']:.2%}，勿混用）"
-    return (f"历史复权口径差异（近 {near_n} 日逐根一致；"
-            f"全区间价差≤{row['max_rel']:.2%}，换源可行但别拼历史）")
+    return f"复权口径差异（涨幅全一致，价差≤{row['max_rel']:.2%}，换源可行但勿混用历史）"
 
 
 def render_md(res: dict, la: str, lb: str) -> str:
@@ -260,9 +269,10 @@ def main() -> int:
 
     bad = sum(r["bad"] for r in res["symbols"])
     pct_bad = sum(r["pct_bad"] for r in res["symbols"])
+    vol_bad = sum(1 for r in res["symbols"] if not _vol_ratio_ok(r.get("vol_ratio")))
     total = sum(r["common"] for r in res["symbols"])
-    print(f"\n合计 {total} 根共同交易日：价格不一致 {bad} 根，涨跌幅不一致 {pct_bad} 根")
-    return 0 if bad == 0 else 1
+    print(f"\n合计 {total} 根共同交易日：价格不一致 {bad} 根，涨跌幅不一致 {pct_bad} 根，成交额异常 {vol_bad} 个标的")
+    return 0 if (total > 0 and bad == 0 and pct_bad == 0 and vol_bad == 0) else 1
 
 
 if __name__ == "__main__":

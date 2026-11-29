@@ -67,16 +67,19 @@ class Catalog:
         return self.specs[-1]
 
     def cfg_for(self, path: Path, cfg: dict) -> dict:
-        """把该数据集的列名覆盖合并进配置的副本（不改原配置）。"""
+        """把该数据集的列名覆盖与指定 sheet 合并进配置的副本（不改原配置）。"""
         spec = self.resolve(path)
-        if not spec.columns:
+        if not spec.columns and not spec.sheet:
             return cfg
         merged = dict(cfg)
         ing = dict(cfg.get("ingest") or {})
-        cols = dict(ing.get("columns") or {})
-        for role, aliases in spec.columns.items():
-            cols[role] = list(aliases) + list(cols.get(role) or [])
-        ing["columns"] = cols
+        if spec.columns:
+            cols = dict(ing.get("columns") or {})
+            for role, aliases in spec.columns.items():
+                cols[role] = list(aliases) + list(cols.get(role) or [])
+            ing["columns"] = cols
+        if spec.sheet:
+            ing["_sheet"] = spec.sheet
         merged["ingest"] = ing
         return merged
 

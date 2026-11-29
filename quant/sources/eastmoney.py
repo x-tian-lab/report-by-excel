@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .base import (Bar, Fetched, SourceError, SymbolMeta, bar_is_final, infer_kind,
-                   market_of, now_stamp)
+                   market_of, normalize_symbol, now_stamp)
 
 API = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -63,6 +63,7 @@ def _get(url: str, timeout: int = 15, retries: int = 3) -> dict:
 def fetch(symbol: str, days: int = 250, raw_dir: Path | None = None,
           klt: int = 101, fqt: int = 1, timeout: int = 15) -> Fetched:
     """拉一个标的最近 ``days`` 根日线。``fqt=1`` 前复权（做技术指标要用复权价）。"""
+    symbol = normalize_symbol(symbol)
     secid = secid_of(symbol)
     end = datetime.now()
     beg = end - timedelta(days=int(days * 1.7) + 30)     # 交易日约占自然日 7 成，多留余量

@@ -134,27 +134,41 @@ CHECK_LABELS = {
 }
 
 
-def _market_dates(conn: sqlite3.Connection) -> list[str]:
+def _market_dates(conn: sqlite3.Connection, until: str | None = None) -> list[str]:
     """交易日历：当天至少一半标的有 K 线就算交易日。不猜节假日。"""
-    rows = conn.execute(
-        """SELECT date, COUNT(*) n FROM fact_bar WHERE is_final=1 GROUP BY date"""
-    ).fetchall()
+    if until:
+        rows = conn.execute(
+            """SELECT date, COUNT(*) n FROM fact_bar
+               WHERE is_final=1 AND date<=? GROUP BY date ORDER BY date""",
+            (until,),
+        ).fetchall()
+        total = conn.execute(
+            "SELECT COUNT(DISTINCT symbol) c FROM fact_bar WHERE date<=?", (until,)
+        ).fetchone()["c"] or 1
+    else:
+        rows = conn.execute(
+            """SELECT date, COUNT(*) n FROM fact_bar
+               WHERE is_final=1 GROUP BY date ORDER BY date"""
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(DISTINCT symbol) c FROM fact_bar").fetchone()["c"] or 1
     if not rows:
         return []
-    total = conn.execute("SELECT COUNT(DISTINCT symbol) c FROM fact_bar").fetchone()["c"] or 1
     return [r["date"] for r in rows if r["n"] * 2 >= total]
 
 
-def quality(conn: sqlite3.Connection) -> list[Check]:
-    """逐标的检查，按「标的 × 检查项」聚合，避免几百条同样的问题刷屏。"""
+def quality(conn: sqlite3.Connection, until: str | None = None,
+            persist: bool = True) -> list[Check]:
+    """逐标的检查，按「标的 × 检查项」聚合，避免几百条同样的问题刷屏。
+
+    ``until`` 限定检查截止日（防前视偏差）；``persist=False`` 用于只读报告避免静默写库。
+    """
     checks: list[Check] = []
-    calendar = _market_dates(conn)
-    cal_set = set(calendar)
+    calendar = _market_dates(conn, until=until)
     last_day = calendar[-1] if calendar else None
 
     for meta in symbols(conn):
         sym = meta["symbol"]
-        rows = bars(conn, sym)
+        rows = bars(conn, sym, until=until)
         if not rows:
             checks.append(Check("bar.stale", "warn", False, "库里没有已收盘 K 线", sym))
             continue
@@ -169,7 +183,7 @@ def quality(conn: sqlite3.Connection) -> list[Check]:
 
         mism = []
         for r in rows:
-            if not r["pre_close"] or r["pct_chg"] is None or not r["pre_close"]:
+            if not r["pre_close"] or r["pct_chg"] is None:
                 continue
             recomputed = (r["close"] / r["pre_close"] - 1) * 100
             if abs(recomputed - r["pct_chg"]) > PCT_TOLERANCE:
@@ -184,7 +198,8 @@ def quality(conn: sqlite3.Connection) -> list[Check]:
                             "全部有成交" if not zero_vol else
                             f"{len(zero_vol)} 天零成交，如 {zero_vol[0]}", sym))
 
-        missing = [d for d in calendar if d not in {r["date"] for r in rows}]
+        row_dates = {r["date"] for r in rows}
+        missing = [d for d in calendar if d not in row_dates]
         checks.append(Check("bar.calendar_gap", "warn", not missing,
                             "无缺口" if not missing else
                             f"缺 {len(missing)} 个交易日（停牌？）：{', '.join(missing[:3])}", sym))
@@ -201,20 +216,26 @@ def quality(conn: sqlite3.Connection) -> list[Check]:
             stale_ok, stale_detail = True, "与市场最新日一致"
         checks.append(Check("bar.stale", "warn", stale_ok, stale_detail, sym))
 
-        partial = conn.execute(
-            "SELECT date FROM fact_bar WHERE symbol=? AND is_final=0 "
-            "ORDER BY date DESC LIMIT 1", (sym,)).fetchone()
+        if until:
+            partial = conn.execute(
+                "SELECT date FROM fact_bar WHERE symbol=? AND is_final=0 AND date<=? "
+                "ORDER BY date DESC LIMIT 1", (sym, until)).fetchone()
+        else:
+            partial = conn.execute(
+                "SELECT date FROM fact_bar WHERE symbol=? AND is_final=0 "
+                "ORDER BY date DESC LIMIT 1", (sym,)).fetchone()
         if partial:
             checks.append(Check("bar.intraday", "warn", False,
                                 f"{partial['date']} 那根还在盘中，未计入收盘统计", sym))
 
-    _persist(conn, checks)
+    if persist:
+        _persist(conn, checks, day=until or last_final_date(conn) or "")
     return checks
 
 
-def _persist(conn: sqlite3.Connection, checks: list[Check]) -> None:
+def _persist(conn: sqlite3.Connection, checks: list[Check], day: str | None = None) -> None:
     """只留「没通过」的检查，作为审计痕迹；通过的项不入库，免得表无限膨胀。"""
-    day = last_final_date(conn) or ""
+    day = day if day is not None else (last_final_date(conn) or "")
     conn.execute("DELETE FROM fact_market_check WHERE date=?", (day,))
     conn.executemany(
         """INSERT OR REPLACE INTO fact_market_check(date, symbol, check_name, level, ok, detail)
@@ -247,6 +268,7 @@ class SymbolStat:
     verdict: str = "样本少"
     note: str = ""
     spark: list[float] = field(default_factory=list)
+    spark_dates: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -325,8 +347,15 @@ def build_brief(conn: sqlite3.Connection, date: str | None = None,
         _metrics_path(), base_columns=MT.BAR_COLUMNS)
     brief = MarketBrief(date=as_of)
 
-    partial = conn.execute(
-        "SELECT date FROM fact_bar WHERE is_final=0 ORDER BY date DESC LIMIT 1").fetchone()
+    if date:
+        partial = conn.execute(
+            "SELECT date FROM fact_bar WHERE is_final=0 AND date<=? ORDER BY date DESC LIMIT 1",
+            (as_of,),
+        ).fetchone()
+    else:
+        partial = conn.execute(
+            "SELECT date FROM fact_bar WHERE is_final=0 ORDER BY date DESC LIMIT 1"
+        ).fetchone()
     if partial:
         brief.intraday = True
         brief.intraday_at = partial["date"]
@@ -342,7 +371,9 @@ def build_brief(conn: sqlite3.Connection, date: str | None = None,
         stat.close = float(last["close"])
         prev = rows[-2]["close"] if len(rows) > 1 else last["pre_close"]
         stat.pct_chg = ((stat.close / prev - 1) * 100) if prev else float(last["pct_chg"] or 0.0)
-        stat.spark = [float(r["close"]) for r in rows[-60:]]
+        tail = rows[-60:]
+        stat.spark = [float(r["close"]) for r in tail]
+        stat.spark_dates = [r["date"] for r in tail]
 
         if reg:
             env = {c: [(float(r[c]) if r[c] is not None else None) for r in rows]
@@ -360,8 +391,9 @@ def build_brief(conn: sqlite3.Connection, date: str | None = None,
             stat.dd60 = last_of("dd60")
             stat.vr5 = last_of("vr5")
 
+        # 排除当日涨跌幅本身，避免单日极端波动自污染历史分布
         history = [((rows[i]["close"] / rows[i - 1]["close"] - 1) * 100)
-                   for i in range(1, len(rows))
+                   for i in range(1, len(rows) - 1)
                    if rows[i - 1]["close"]]
         stat.z = M.robust_z(stat.pct_chg, history[-HIST_FOR_Z:])
         stat.verdict, stat.note = _verdict(stat)
@@ -386,7 +418,7 @@ def build_brief(conn: sqlite3.Connection, date: str | None = None,
     # 指数在前（先看环境），个股按当日涨跌排（先看异动）
     brief.stats.sort(key=lambda s: (s.kind != "index", -s.pct_chg if s.kind != "index" else 0,
                                     s.symbol))
-    brief.checks = quality(conn)
+    brief.checks = quality(conn, until=as_of, persist=False)
     brief.headline, brief.sub, brief.level = _plain(brief)
     return brief
 
@@ -405,12 +437,16 @@ def _plain(brief: MarketBrief) -> tuple[str, str, str]:
     index = brief.by_symbol("000300.SH") or brief.by_symbol("000001.SH")
     env = ""
     if index:
+        default_name = "沪深300" if index.symbol == "000300.SH" else (
+            "上证指数" if index.symbol == "000001.SH" else index.symbol
+        )
+        idx_name = index.name or default_name
         if index.pct_chg <= -1:
-            env = f"沪深300 {index.pct_chg:+.2f}%，大盘走弱"
+            env = f"{idx_name} {index.pct_chg:+.2f}%，大盘走弱"
         elif index.pct_chg >= 1:
-            env = f"沪深300 {index.pct_chg:+.2f}%，大盘走强"
+            env = f"{idx_name} {index.pct_chg:+.2f}%，大盘走强"
         else:
-            env = f"沪深300 {index.pct_chg:+.2f}%，大盘震荡"
+            env = f"{idx_name} {index.pct_chg:+.2f}%，大盘震荡"
 
     parts = []
     # 只有「真涨/真跌」才值得点名；全都小涨小跌时点名最弱会误导

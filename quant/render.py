@@ -337,7 +337,7 @@ def _line_chart(rows: list[dict], title: str, width: int = 660, height: int = 20
         return pad_t + inner_h - (v / hi) * inner_h
 
     upper = " ".join(f"{x(i):.1f},{y(r['ci'][1]):.1f}" for i, r in enumerate(rows))
-    lower = " ".join(f"{x(i):.1f},{y(r['ci'][0]):.1f}" for i, r in enumerate(rows[::-1]))
+    lower = " ".join(f"{x(i):.1f},{y(rows[i]['ci'][0]):.1f}" for i in range(n - 1, -1, -1))
     band = f"{upper} {lower}"
     points = " ".join(f"{x(i):.1f},{y(r['fail_rate']):.1f}" for i, r in enumerate(rows))
 
@@ -351,13 +351,13 @@ def _line_chart(rows: list[dict], title: str, width: int = 660, height: int = 20
 
     dots = "".join(
         f'<circle cx="{x(i):.1f}" cy="{y(r["fail_rate"]):.1f}" r="3" fill="{C_BAD}">'
-        f'<title>{r["date"]} 错误率 {_fmt_pct(r["fail_rate"])}'
+        f'<title>{html.escape(str(r["date"]), quote=True)} 错误率 {_fmt_pct(r["fail_rate"])}'
         f'（CI {_fmt_pct(r["ci"][0], 1)}~{_fmt_pct(r["ci"][1], 1)}，不通过 {r["failed"]}/{r["qc_volume"]}）</title></circle>'
         for i, r in enumerate(rows)
     )
     labels = "".join(
         f'<text x="{x(i):.1f}" y="{height - 8}" text-anchor="middle" font-size="9" '
-        f'fill="{C_MUTED}">{r["date"][5:]}</text>'
+        f'fill="{C_MUTED}">{html.escape(str(r["date"])[5:], quote=True)}</text>'
         for i, r in enumerate(rows)
         if i % max(1, n // 7) == 0 or i == n - 1
     )

@@ -107,6 +107,8 @@ class ProjectShare:
     contrib_pp: float
     share_of_delta: float      # 占总 Δ 的比例，仅用于排序，不参与加总
     project_verdict: str = ""
+    rate_effect_pp: float = 0.0   # 自身错误率变化（率效应）
+    mix_effect_pp: float = 0.0    # 质检量占比变化（结构效应）
 
 
 @dataclass
@@ -227,9 +229,9 @@ def decompose(conn, date: str, project: str, window: int = 7) -> Attribution:
         qc_volume=vt, failed=ft, base_volume=vb, base_failed=fb, base_days=len(bases),
         today_rate=pt, base_rate=pb, delta_pp=(pt - pb) * 100,
     )
-    attr.label_coverage = M.rate(
-        sum(m for _, m in _reason_counts(conn, project, [date]).values()), ft
-    )
+    today = _reason_counts(conn, project, [date])
+    tt = sum(m for _, m in today.values())
+    attr.label_coverage = 1.0 if ft == 0 else M.rate(tt, ft)
 
     # 闸门 1：样本
     if vt < MIN_SAMPLE or vb < MIN_SAMPLE or len(bases) < MIN_BASE_DAYS:
@@ -254,14 +256,13 @@ def decompose(conn, date: str, project: str, window: int = 7) -> Attribution:
         attr.headline = f"{project}：{attr.verdict}，{attr.note}"
         return attr
 
-    # 闸门 4：原因标注本身的覆盖
-    today = _reason_counts(conn, project, [date])
+    # 闸门 4：原因标注本身的覆盖（仅在确实有不通过却无任何原因标注时才判缺失；
+    # 当日 0 条不通过属于彻底清零改善，不是「未打标签」）
     base = _reason_counts(conn, project, [r["date"] for r in bases])
-    tt = sum(m for _, m in today.values())
     tb = sum(m for _, m in base.values())
-    if tt == 0 or tb == 0:
+    if (ft > 0 and tt == 0) or (fb > 0 and tb == 0) or (tt == 0 and tb == 0):
         attr.verdict = "原因标注缺失"
-        attr.note = (f"当日原因标记 {tt} 条、基线 {tb} 条，至少一侧为 0，"
+        attr.note = (f"当日原因标记 {tt} 条、基线 {tb} 条，存在未标注一侧，"
                      f"份额无法归一，只做项目层分解")
         attr.headline = f"{project}：{attr.verdict}，{attr.note}"
         return attr
@@ -273,8 +274,8 @@ def decompose(conn, date: str, project: str, window: int = 7) -> Attribution:
         cat, reason = key
         tc, tm = today.get(key, (0, 0))
         bc, bm = base.get(key, (0, 0))
-        wt = tm / tt
-        wb = bm / tb
+        wt = (tm / tt) if tt > 0 else 0.0
+        wb = (bm / tb) if tb > 0 else 0.0
         level = wb * (pt - pb)
         mix = pt * (wt - wb)
         contrib = level + mix
@@ -294,7 +295,7 @@ def decompose(conn, date: str, project: str, window: int = 7) -> Attribution:
     if abs(attr.residual_pp) > 0.01:
         # 正常情况恒等式成立；不成立说明口径被改过，必须让人看见
         attr.note = f"分解残差 {attr.residual_pp:+.2f}pp 未归入任何原因，请查口径"
-    if attr.label_coverage < 0.6:
+    if ft > 0 and attr.label_coverage < 0.6:
         extra = (f"原因标记覆盖 {attr.label_coverage * 100:.0f}% 的不通过，"
                  f"未标注部分按比例摊到各原因，结论偏软")
         attr.note = f"{attr.note}；{extra}" if attr.note else extra
@@ -331,10 +332,10 @@ def _headline(attr: Attribution) -> str:
 
 # ------------------------------------------------------------------ 项目层
 def project_split(conn, date: str, window: int = 7) -> dict:
-    """把整体 Δ 分解到项目。
+    """把整体 Δ 分解到项目（统一全局日期窗口 + 纳入基线有数但当日缺席的项目）。
 
-    ``contrib_p = f_p,t/V_t − f_p,b/V_b``，对 p 求和严格等于整体 Δ
-    （因为 Σf_p = f，分母是同一个总量）。这是最简单也最不容易错的一层。
+    ``contrib_p = f_p,t/V_t − f_p,b/V_b = rate_effect + mix_effect``，
+    对全部项目 p 求和严格等于整体 Δ。
     """
     rows = conn.execute(
         "SELECT project, qc_volume, failed FROM fact_day_project WHERE date=? ORDER BY project",
@@ -343,41 +344,67 @@ def project_split(conn, date: str, window: int = 7) -> dict:
     if not rows:
         raise ValueError(f"指标库里没有 {date}")
 
-    vt = sum(r["qc_volume"] or 0 for r in rows)
-    ft = sum(r["failed"] or 0 for r in rows)
+    today_map = {r["project"]: (int(r["qc_volume"] or 0), int(r["failed"] or 0)) for r in rows}
+    vt = sum(v for v, _ in today_map.values())
+    ft = sum(f for _, f in today_map.values())
 
-    vb = fb = 0
+    base_day_rows = conn.execute(
+        "SELECT DISTINCT date FROM fact_day_project WHERE date<? ORDER BY date DESC LIMIT ?",
+        (date, window),
+    ).fetchall()
+    base_dates = [r["date"] for r in base_day_rows]
     per_base: dict[str, tuple[int, int]] = {}
-    for r in rows:
-        bases = _base_rows(conn, r["project"], date, window)
-        bv = sum(x["qc_volume"] or 0 for x in bases)
-        bf = sum(x["failed"] or 0 for x in bases)
-        per_base[r["project"]] = (bv, bf)
-        vb += bv
-        fb += bf
+    if base_dates:
+        q = ",".join("?" * len(base_dates))
+        for br in conn.execute(
+            f"""SELECT project, SUM(qc_volume) v, SUM(failed) f
+                FROM fact_day_project WHERE date IN ({q}) GROUP BY project""",
+            base_dates,
+        ):
+            per_base[br["project"]] = (int(br["v"] or 0), int(br["f"] or 0))
+    vb = sum(v for v, _ in per_base.values())
+    fb = sum(f for _, f in per_base.values())
 
     pt, pb = M.rate(ft, vt), M.rate(fb, vb)
     delta_pp = (pt - pb) * 100
-    significant = not M.ci_overlap(M.wilson(ft, vt), M.wilson(fb, vb))
+    enough_sample = vt >= MIN_SAMPLE and vb >= MIN_SAMPLE and len(base_dates) >= MIN_BASE_DAYS
+    significant = enough_sample and not M.ci_overlap(M.wilson(ft, vt), M.wilson(fb, vb))
 
     items: list[ProjectShare] = []
-    for r in rows:
-        bv, bf = per_base[r["project"]]
-        contrib = M.rate(r["failed"], vt) - M.rate(bf, vb)
+    for proj in sorted(set(today_map) | set(per_base)):
+        tv, tf = today_map.get(proj, (0, 0))
+        bv, bf = per_base.get(proj, (0, 0))
+        contrib = M.rate(tf, vt) - M.rate(bf, vb)
+        wt, wb = M.rate(tv, vt), M.rate(bv, vb)
+        if tv > 0 and bv > 0:
+            p_t, p_b = M.rate(tf, tv), M.rate(bf, bv)
+            rate_eff = wb * (p_t - p_b)
+            mix_eff = p_t * (wt - wb)
+        else:
+            rate_eff = 0.0
+            mix_eff = contrib
         items.append(ProjectShare(
-            project=r["project"],
-            today_failed=r["failed"] or 0, base_failed=bf,
-            today_volume=r["qc_volume"] or 0, base_volume=bv,
+            project=proj,
+            today_failed=tf, base_failed=bf,
+            today_volume=tv, base_volume=bv,
             contrib_pp=contrib * 100,
             share_of_delta=M.rate(contrib, pt - pb),
+            rate_effect_pp=rate_eff * 100,
+            mix_effect_pp=mix_eff * 100,
         ))
     items.sort(key=lambda i: -i.contrib_pp)
 
     explained = sum(i.contrib_pp for i in items)
+    if not enough_sample:
+        verdict = "样本不足"
+    elif significant and abs(delta_pp) >= MIN_DELTA_PP:
+        verdict = "可分解"
+    else:
+        verdict = "不下分解"
     return {
         "date": date,
         "delta_pp": delta_pp,
-        "verdict": "可分解" if significant and abs(delta_pp) >= MIN_DELTA_PP else "不下分解",
+        "verdict": verdict,
         "items": items,
         "residual_pp": delta_pp - explained,
         "qc_volume": vt,

@@ -45,11 +45,12 @@ from .engine import (
 )
 
 
-def _formula_rows(ws, upto_col: int = 6) -> set[int]:
-    """B..F 里有公式的行 = 计算行，不可能是输入行，识别锚点时跳过。"""
+def _formula_rows(ws, upto_col: int | None = None) -> set[int]:
+    """扫描公式行 = 计算行，不可能是输入行，识别锚点时跳过。"""
+    end_col = min(ws.max_column, upto_col if upto_col is not None else 30)
     out: set[int] = set()
     for r in range(2, ws.max_row + 1):
-        for c in range(2, upto_col + 1):
+        for c in range(2, end_col + 1):
             v = ws.cell(r, c).value
             if isinstance(v, str) and v.startswith("="):
                 out.add(r)
@@ -149,11 +150,16 @@ def detect_template(template: Path) -> dict:
         raise ConfigError(f"模板里没有可用 sheet: {template}")
     sheet, hits, det, ws, label_col, child_col = best
 
-    label_texts = {norm(v) for v in det["rows"].values()}
+    label_texts = {
+        norm(ws.cell(r, label_col).value)
+        for r in det["rows"].values()
+        if ws.cell(r, label_col).value not in (None, "")
+    }
     not_project = {norm(v) for v in NOT_PROJECT}
     header_row = first_col = last_col = None
+    scan_start = max(1, label_col + 1)
     for r in range(1, min(ws.max_row, 12) + 1):
-        filled = [c for c in range(2, min(ws.max_column, 60) + 1)
+        filled = [c for c in range(scan_start, min(ws.max_column, 60) + 1)
                   if ws.cell(r, c).value not in (None, "")
                   and norm(ws.cell(r, c).value) not in label_texts
                   and norm(ws.cell(r, c).value) not in not_project]
@@ -255,16 +261,18 @@ def analyse_samples(files: list[Path], cfg: dict, det: dict) -> dict:
 
     values = Counter(str(v).strip() for v in df["result"].tolist())
     families = Counter()
-    for desc in df["task_desc"].tolist():
-        text = str(desc).strip()
+    for desc, ttype in zip(df["task_desc"].tolist(), df["task_type"].tolist()):
+        text = str(desc).strip() or str(ttype).strip()
         if not text:
             continue
         m = re.search(r"【(.*?)】", text)
-        families[m.group(1) if m else text] = families.get(m.group(1) if m else text, 0) + 1
+        families[m.group(1) if m else text] += 1
+
+    from .engine import parse_date_from_cell
 
     dated = 0
-    for desc in df["task_desc"].tolist():
-        if parse_dates_from_text(desc, cfg, None):
+    for desc, dcol in zip(df["task_desc"].tolist(), df["date_col"].tolist()):
+        if parse_date_from_cell(dcol) or parse_dates_from_text(desc, cfg, None):
             dated += 1
 
     cats = Counter()
@@ -541,7 +549,11 @@ def scan(template: Path, samples_dir: Path | None, out_config: Path,
     try:
         from .engine import load_config
 
-        lay = resolve_layout(load_workbook(template), load_config(out_config))
+        wb_check = load_workbook(template)
+        try:
+            lay = resolve_layout(wb_check, load_config(out_config))
+        finally:
+            wb_check.close()
     except ConfigError as e:
         print(f"!! 生成后仍无法识别模板: {e}")
         print("   请按上面打印的锚点行，手工调整 excel.labels / excel.group_labels")
@@ -631,14 +643,16 @@ def remap_report(cfg: dict, layout, source_dir: Path) -> int:
         except Exception as e:  # pragma: no cover
             print(f"   跳过 {f.name}: {e}")
             continue
-        for desc in std["task_desc"].tolist():
+        for desc, ttype in zip(std["task_desc"].tolist(), std["task_type"].tolist()):
             text = str(desc).strip()
-            if not text:
+            tt = str(ttype).strip()
+            if not text and not tt:
                 continue
-            m = re.search(r"【(.*?)】", text)
-            fam = m.group(1) if m else text
+            label_src = text or tt
+            m = re.search(r"【(.*?)】", label_src)
+            fam = m.group(1) if m else label_src
             families[fam] = families.get(fam, 0) + 1
-            proj, _ = project_of({"task_desc": text, "task_type": ""})
+            proj, _ = project_of({"task_desc": text, "task_type": tt})
             if proj:
                 mapped[fam] = proj
 

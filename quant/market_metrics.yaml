@@ -42,7 +42,7 @@ metrics:
 
   - id: vol20
     label: 20 日年化波动
-    expr: "Std(ret1, 20) * (244 ** 0.5)"
+    expr: "Std($ret1, 20) * (244 ** 0.5)"
     format: percent
     note: 日收益标准差 × √244
 

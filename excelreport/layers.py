@@ -43,15 +43,16 @@ def ingest(files: list[Path], cfg: dict, catalog: Catalog | None = None) -> Bron
             if len(batch.rejected) <= 3:
                 logging.warning("      bronze 跳过 %s：%s", path.name, e)
             continue
-        if isinstance(raw, pd.DataFrame):
-            frame = raw.copy()
-            frame["_source"] = path.name
-            frame["_row_no"] = range(1, len(frame) + 1)
-            batch.frames.append(frame)
         std, _mapping = eng.standardize(raw, sub_cfg)
+        raw_cols = [str(c) for c in raw.columns]
+        if isinstance(raw, pd.DataFrame):
+            # 原地追加出处列，避免 raw.copy() 导致常驻双份 DataFrame 内存翻倍
+            raw["_source"] = path.name
+            raw["_row_no"] = range(1, len(raw) + 1)
+            batch.frames.append(raw)
         batch.std_frames.append(std)
         batch.mappings.append(_mapping)
-        batch.raw_columns.append([str(c) for c in raw.columns])
+        batch.raw_columns.append(raw_cols)
         ids = std["call_id"].map(lambda v: str(v).strip())
         per_call = std[ids != ""].drop_duplicates(subset=["call_id"], keep="first")
         result_of = eng.build_result_mapper(cfg)
@@ -89,11 +90,15 @@ def clean(batch: BronzeBatch, cfg: dict, layout, stamp: str,
     frames: list[pd.DataFrame] = []
     mapping: dict[str, str] = {}
     rejected: list[str] = list(batch.rejected)
+    rejected_files: set[str] = set()
+    dropped_rejected_rows = 0
     for idx, src in enumerate(batch.files):
         std = batch.std_frames[idx].copy()
         if "result" not in batch.mappings[idx].values():
-            # 单个数据集不符合契约不应该拖垮整批：跳过并记录，最后由校验统一报告
+            # 单个数据集不符合契约不应该拖垮整批：跳过并记账被拒行数，最后由校验统一报告
             rejected.append(f"{src.name}: 找不到结果列（列={batch.raw_columns[idx][:8]}）")
+            rejected_files.add(src.name)
+            dropped_rejected_rows += len(std)
             continue
         mapping.update(batch.mappings[idx])
         std["_src"] = src.name
@@ -128,8 +133,11 @@ def clean(batch: BronzeBatch, cfg: dict, layout, stamp: str,
     date_filtered = before - len(df)
     return SilverTable(df=df, dropped_blank=dropped_blank,
                        dropped_duplicate=dropped_dup,
-                       date_filtered=date_filtered, mapping=mapping,
-                       rejected=rejected)
+                       date_filtered=date_filtered,
+                       dropped_rejected_rows=dropped_rejected_rows,
+                       mapping=mapping,
+                       rejected=rejected,
+                       rejected_files=rejected_files)
 
 
 # =============================================================================
@@ -152,11 +160,11 @@ def check_contracts(silver: SilverTable, batch: BronzeBatch) -> list[CheckResult
     out: list[CheckResult] = []
     out.append(CheckResult(
         name="extract.rows_match_bronze", severity="error",
-        passed=silver.rows + silver.dropped_blank + silver.dropped_duplicate
-        + silver.date_filtered == batch.rows,
+        passed=(silver.rows + silver.dropped_blank + silver.dropped_duplicate
+                + silver.date_filtered + silver.dropped_rejected_rows == batch.rows),
         message=(f"silver {silver.rows} + 丢空行 {silver.dropped_blank} + 去重 "
-                 f"{silver.dropped_duplicate} + 日期过滤 {silver.date_filtered}"
-                 f" != bronze {batch.rows}")))
+                 f"{silver.dropped_duplicate} + 日期过滤 {silver.date_filtered} + 拒收行 "
+                 f"{silver.dropped_rejected_rows} != bronze {batch.rows}")))
     out.append(CheckResult(
         name="silver.has_result_column", severity="error",
         passed="result" in silver.mapping.values(),

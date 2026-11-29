@@ -11,6 +11,7 @@ txt 的作用是**对账**：本层重算出来的每一个数字，都要和当
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -264,37 +265,41 @@ def run_ingest(root: Path, db_path: Path, only: list[str] | None = None,
                rebuild: bool = False) -> IngestResult:
     started = datetime.now()
     run_id = f"ingest-{started:%Y%m%d-%H%M%S}"
-    if rebuild and db_path.exists():
-        db_path.unlink()
-    conn = store.connect(db_path)
+    if rebuild:
+        for sidecar in (
+            db_path,
+            db_path.with_name(db_path.name + "-wal"),
+            db_path.with_name(db_path.name + "-shm"),
+        ):
+            if sidecar.exists():
+                sidecar.unlink()
+    with contextlib.closing(store.connect(db_path)) as conn:
+        stamps = only or sorted(
+            p.name for p in root.iterdir()
+            if p.is_dir() and re.fullmatch(r"\d{6}", p.name)
+        )
+        result = IngestResult(run_id=run_id)
+        total_projects = 0
+        for stamp in stamps:
+            try:
+                bundle = build_day_bundle(root, stamp)
+            except Exception as exc:  # 单个日期坏掉不该拖垮整批
+                result.skipped.append(f"{stamp}: 摄取失败 {exc}")
+                continue
+            result.skipped.extend(bundle["skipped"])
+            if not bundle["day_project"]:
+                continue
+            store.replace_day(conn, stamp_to_date(stamp), bundle)
+            result.days += 1
+            total_projects += len(bundle["day_project"])
+            bad = [r for r in bundle["recon"] if not r["ok"]]
+            for row in bad:
+                result.recon_bad.append(
+                    f"{stamp}/{row['project']}/{row['metric']}: 日报={row['expect']} 重算={row['actual']}"
+                )
 
-    stamps = only or sorted(
-        p.name for p in root.iterdir()
-        if p.is_dir() and re.fullmatch(r"\d{6}", p.name)
-    )
-    result = IngestResult(run_id=run_id)
-    total_projects = 0
-    for stamp in stamps:
-        try:
-            bundle = build_day_bundle(root, stamp)
-        except Exception as exc:  # 单个日期坏掉不该拖垮整批
-            result.skipped.append(f"{stamp}: 摄取失败 {exc}")
-            continue
-        result.skipped.extend(bundle["skipped"])
-        if not bundle["day_project"]:
-            continue
-        store.replace_day(conn, stamp_to_date(stamp), bundle)
-        result.days += 1
-        total_projects += len(bundle["day_project"])
-        bad = [r for r in bundle["recon"] if not r["ok"]]
-        for row in bad:
-            result.recon_bad.append(
-                f"{stamp}/{row['project']}/{row['metric']}: 日报={row['expect']} 重算={row['actual']}"
-            )
-
-    result.projects = total_projects
-    result.ok = not result.recon_bad
-    store.log_run(conn, run_id, started.isoformat(timespec="seconds"), result.days,
-                  total_projects, result.ok, "; ".join(result.skipped[:20]))
-    conn.close()
-    return result
+        result.projects = total_projects
+        result.ok = not result.recon_bad
+        store.log_run(conn, run_id, started.isoformat(timespec="seconds"), result.days,
+                      total_projects, result.ok, "; ".join(result.skipped[:20]))
+        return result

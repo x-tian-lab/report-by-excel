@@ -20,22 +20,119 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
+import math
 import re
 import shutil
 import sys
 import time
 import traceback
+import zipfile
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 from openpyxl import load_workbook
+from openpyxl.cell.cell import MergedCell
 from openpyxl.utils import column_index_from_string
 
-VERSION = "3.1.0"
+VERSION = "4.0.0"
+
+_MAX_XLSX_ENTRIES = 2000
+_MAX_XLSX_UNCOMPRESSED = 200 * 1024 * 1024  # 200 MB
+_MAX_XLSX_RATIO = 100
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_UNSAFE_FILE_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_CURRENCY_STRIP_RE = re.compile(r"(?:^[￥¥$€£']+|^(?:usd|cny|rmb|eur|gbp)\s*|[,，\s\u00a0\u200b\ufeff]+)", re.I)
+
+
+def _now(cfg: dict | None = None) -> datetime:
+    """按 app.timezone（默认 Asia/Shanghai）取当前时间。"""
+    tz_name = str(((cfg or {}).get("app") or {}).get("timezone") or "Asia/Shanghai")
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(tz_name)).replace(tzinfo=None)
+    except Exception:
+        if tz_name in ("Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "PRC", "UTC+8"):
+            return datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        return datetime.now()
+
+
+def _safe_filename_part(text: Any, fallback: str = "report") -> str:
+    s = _UNSAFE_FILE_RE.sub("_", str(text or "").strip()).strip(". ")
+    if not s or s in (".", "..") or ".." in s:
+        return fallback
+    return s
+
+
+def _safe_stamp(stamp: str) -> str:
+    s = str(stamp or "").strip()
+    if not re.fullmatch(r"[0-9A-Za-z_-]{4,24}", s) or ".." in s:
+        raise ConfigError(f"非法日期戳（含路径字符）: {stamp!r}")
+    return s
+
+
+def _sanitize_excel_cell(value: Any) -> Any:
+    """防御 Excel 公式注入：外部文本以 =/+/-/@/\\t/\\r 开头时前置单引号强制文本化。"""
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip(" \u00a0\u200b\ufeff")
+    if value[0] in _FORMULA_PREFIXES or (stripped and stripped[0] in _FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def _validate_xlsx(path: Path) -> None:
+    """读取 .xlsx 前做压缩炸弹与 XXE/DTD 实体检查。"""
+    if path.suffix.lower() not in (".xlsx", ".xlsm"):
+        return
+    if not zipfile.is_zipfile(path):
+        return
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > _MAX_XLSX_ENTRIES:
+                raise ValueError(f"Excel 压缩条目过多（{len(infos)} > {_MAX_XLSX_ENTRIES}）")
+            total = 0
+            for info in infos:
+                if info.file_size < 0:
+                    raise ValueError("Excel 压缩头非法")
+                total += info.file_size
+                if total > _MAX_XLSX_UNCOMPRESSED:
+                    raise ValueError(f"Excel 解压体积超限（>{_MAX_XLSX_UNCOMPRESSED // (1024 * 1024)}MB）")
+                if info.file_size > 1024 * 1024 and info.compress_size > 0:
+                    if info.file_size / info.compress_size > _MAX_XLSX_RATIO:
+                        raise ValueError(f"Excel 疑似压缩炸弹: {info.filename}")
+                if info.filename.lower().endswith((".xml", ".rels")):
+                    head = zf.read(info)[:8192]
+                    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+                        raise ValueError(f"Excel XML 含不允许的 DTD/ENTITY 声明: {info.filename}")
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Excel 文件损坏: {exc}") from exc
+
+
+def _parse_numeric_scalar(value: Any) -> float | None:
+    """把带千分位/货币符号/前导撇号/不可见字符的数值文本转有限浮点。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else None
+    s = str(value).strip()
+    if not s:
+        return None
+    cleaned = _CURRENCY_STRIP_RE.sub("", s)
+    if not cleaned:
+        return None
+    try:
+        num = float(cleaned)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
 
 # 模板里「原因分组」的默认标签；可在 config.yaml 的 excel.group_labels 覆盖
 DEFAULT_GROUP_LABELS: tuple[str, ...] = ()
@@ -309,7 +406,7 @@ def resolve_paths(cfg: dict, base: Path) -> dict[str, Path]:
 # 1. 通用小工具
 # =============================================================================
 def norm(text: Any) -> str:
-    """标签/取值的归一化：去空白 + 转小写。
+    """标签/取值的归一化：去不可见字符与空白 + 转小写。
 
     大小写必须忽略：真实导出里同一个状态会写成 Ok / OK / ok、Pass / PASS、
     Fully Paid / fully paid。之前只去空格不折大小写，导致这类数据整列被判成
@@ -318,14 +415,15 @@ def norm(text: Any) -> str:
     import unicodedata
 
     s = unicodedata.normalize("NFKC", str(text if text is not None else ""))
-    s = re.sub(r"\s+", "", s)
+    s = re.sub(r"[\s\u00a0\u200b\u200c\u200d\ufeff]+", "", s)
     return s.casefold()
 
 
-def split_multi(value: Any, separators: str = r"[,，、;；]") -> list[str]:
+def split_multi(value: Any, separators: str = r"[,，、;；|/]") -> list[str]:
     if value is None:
         return []
-    return [p.strip() for p in re.split(separators, str(value)) if p.strip()]
+    cleaned = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", str(value))
+    return [p.strip() for p in re.split(separators, cleaned) if p.strip()]
 
 
 def setup_logging(log_dir: Path) -> None:
@@ -656,12 +754,15 @@ def read_source_file(path: Path, cfg: dict) -> tuple[pd.DataFrame, list[str]]:
         frames.append(raw.iloc[hdr + 1:].reset_index(drop=True))
         used.append("csv")
     else:
+        _validate_xlsx(path)
         try:
             xls = pd.ExcelFile(path)
         except Exception as e:
             raise ValueError(f"无法打开 Excel: {e}")
         try:
-            for sheet in xls.sheet_names:
+            only_sheet = cfg.get("ingest", {}).get("_sheet")
+            sheet_names = [only_sheet] if (only_sheet and only_sheet in xls.sheet_names) else xls.sheet_names
+            for sheet in sheet_names:
                 raw = xls.parse(sheet, header=None, dtype=str, keep_default_na=False)
                 if raw.empty:
                     continue
@@ -689,7 +790,7 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
     公开惯例，归一化后精确·正则·相似度三级匹配），再用 config 的 ingest.columns.*
     作为「自定义别名」补充（它们排在字典别名之前，优先命中私有字段）。
     """
-    from .fields import resolve_fields
+    from .fields import FIELD_ALIASES, FIELD_PATTERNS, _normalize_tokens, normalize_column, resolve_fields
 
     columns = [str(c) for c in df.columns]
     overrides = {k: _col_candidates(cfg, k) for k in STD_KEYS}
@@ -701,10 +802,20 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
         if info and info["column"] not in mapping:
             mapping[info["column"]] = key
 
-    # 实体键应当接近唯一。字段字典可能按「*id」形态选中了 Product ID 这种
-    # 大量重复的列，去重时会把真实记录吞掉 —— 这里按实际唯一度重新挑一次。
+    # 实体键重选仅在「未被用户显式配置」且「仅靠弱启发式命中」时触发，
+    # 绝不覆写用户显式指定的 call_id（消息级明细表天然需要按低唯一度的 call_id 去重），
+    # 也不挤占已被映射成其它语义角色的列。
     cur = next((c for c, r in mapping.items() if r == "call_id"), None)
-    if cur is not None and len(df):
+    cur_info = resolved.get("call_id") or {}
+    explicit_id_norms = {normalize_column(a) for a in overrides.get("call_id", []) if a}
+    is_explicit_id = (
+        cur is not None and (
+            normalize_column(cur) in explicit_id_norms
+            or (explicit_id_norms and cur_info.get("matched") in overrides.get("call_id", []))
+        )
+    )
+    is_weak_match = cur_info.get("how") in ("pattern", "contains", "fuzzy")
+    if cur is not None and len(df) and not is_explicit_id and is_weak_match:
         def _uniq(col: str) -> float:
             try:
                 return float(df[col].nunique(dropna=True)) / max(len(df), 1)
@@ -712,12 +823,13 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
                 return 0.0
 
         if _uniq(cur) < 0.9:
-            from .fields import FIELD_ALIASES, FIELD_PATTERNS, normalize_column
             keys = {normalize_column(a) for a in FIELD_ALIASES.get("call_id", [])}
             rxs = [re.compile(p) for p in FIELD_PATTERNS.get("call_id", [])]
-            cands = [c for c in df.columns
-                     if (lambda n: n in keys or any(r.search(n) for r in rxs))(
-                         normalize_column(c))]
+            cands = [
+                c for c in df.columns
+                if c not in mapping
+                and (normalize_column(c) in keys or any(r.search(_normalize_tokens(c)) for r in rxs))
+            ]
             alt = max(cands, key=_uniq, default=None)
             if alt and alt != cur and _uniq(alt) > _uniq(cur):
                 logging.info("      实体键改用更唯一的列: %s（唯一度 %.0f%% → %.0f%%）",
@@ -732,22 +844,30 @@ def standardize(df: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict[str, st
         if key not in out.columns:
             out[key] = ""
 
-    # 度量用到的列（quantify.measures.*.expr）：原样留下并转成数值，
-    # 否则 standardize 之后这些列就丢了，sum/avg 无从算起。
-    from .fields import normalize_column
-
+    # 度量用到的列（quantify.measures.*.expr）：
+    # count_distinct 保留原始文本，其余聚合剥离千分位/货币符号后转有限浮点。
     specs = (cfg.get("quantify") or {}).get("measures") or {}
     if isinstance(specs, dict):
         for bucket, spec in specs.items():
-            expr = (spec or {}).get("expr") if isinstance(spec, dict) else None
+            if not isinstance(spec, dict):
+                continue
+            expr = spec.get("expr")
             if not expr:
                 continue
+            agg_mode = str(spec.get("agg", "count")).strip().lower()
             want = normalize_column(expr)
             hit = next((c for c in df.columns if normalize_column(c) == want), None)
             if hit is None:
                 hit = next((c for c in df.columns if want and want in normalize_column(c)), None)
-            out[f"measure_{bucket}"] = (
-                pd.to_numeric(df[hit], errors="coerce") if hit is not None else pd.NA)
+            if hit is None:
+                out[f"measure_{bucket}"] = "" if agg_mode in ("count_distinct", "countdistinct") else pd.NA
+            elif agg_mode in ("count_distinct", "countdistinct"):
+                out[f"measure_{bucket}"] = df[hit].map(
+                    lambda v: re.sub(r"[\u200b\u200c\u200d\ufeff]", "", str(v)).strip()
+                    if v is not None and not (isinstance(v, float) and pd.isna(v)) else ""
+                )
+            else:
+                out[f"measure_{bucket}"] = df[hit].map(_parse_numeric_scalar)
     return out, mapping
 
 
@@ -785,10 +905,14 @@ def build_result_mapper(cfg: dict):
             return "optimize"
         if t in blank_set:
             return "blank"
+        # 子串兜底禁用单字/短 ASCII 候选（防止 "n"/"y"/"是"/"否" 误判 pending/cancelled/不是）
         for value_set, name in ((opt_set, "optimize"), (fail_set, "fail"),
                                 (pass_set, "pass"), (blank_set, "blank")):
             for cand in value_set:
-                if cand and cand in t:
+                if not cand:
+                    continue
+                min_len = 3 if cand.isascii() else 2
+                if len(cand) >= min_len and cand in t:
                     return name
         return "unknown"
 
@@ -827,20 +951,38 @@ def _safe_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
+@functools.lru_cache(maxsize=64)
+def _compile_date_patterns(spec_key: tuple[tuple[str, str], ...]) -> tuple[tuple[re.Pattern, str], ...]:
+    compiled: list[tuple[re.Pattern, str]] = []
+    for pat, kind in spec_key:
+        try:
+            compiled.append((re.compile(pat), kind))
+        except re.error as e:
+            raise ConfigError(f"date.patterns 正则非法: {e}")
+    return tuple(compiled)
+
+
 def parse_dates_from_text(text: Any, cfg: dict, default_year: int | None) -> list[date]:
     """从文本里抽出日期，可能返回 2 个（区间写法如 通话日期261014-15）。"""
     text = str(text or "")
     if not text.strip():
         return []
-    for item in cfg.get("date", {}).get("patterns", []):
-        try:
-            rx = re.compile(str(item.get("pattern")))
-        except re.error as e:
-            raise ConfigError(f"date.patterns 正则非法: {e}")
+    raw_items = cfg.get("date", {}).get("patterns", [])
+    spec_key = tuple(
+        (str(item.get("pattern")), str(item.get("kind", "yymmdd")))
+        for item in raw_items if item.get("pattern")
+    )
+    if default_year is None:
+        cfg_year = (cfg.get("date") or {}).get("default_year")
+        if cfg_year not in (None, ""):
+            try:
+                default_year = int(cfg_year)
+            except (TypeError, ValueError):
+                default_year = None
+    for rx, kind in _compile_date_patterns(spec_key):
         m = rx.search(text)
         if not m:
             continue
-        kind = str(item.get("kind", "yymmdd"))
         groups = m.groups()
         try:
             if kind == "yymmdd_range":
@@ -865,7 +1007,7 @@ def parse_dates_from_text(text: Any, cfg: dict, default_year: int | None) -> lis
                 d = _safe_date(int(groups[0]), int(groups[1]), int(groups[2]))
                 return [d] if d else []
             if kind in ("md", "mdy"):
-                year = default_year or datetime.now().year
+                year = default_year or _now(cfg).year
                 d = _safe_date(year, int(groups[0]), int(groups[1]))
                 return [d] if d else []
         except (ValueError, IndexError, TypeError):
@@ -1125,22 +1267,28 @@ def _group_hit(group: Group, cats_norm: list[str]) -> bool:
     return False
 
 
-_REASON_CACHE: dict[tuple, list[tuple[str, str]]] = {}
+def _groups_signature(groups: list[Group]) -> tuple:
+    return tuple((g.label, tuple(g.children.keys()), g.fallback_row) for g in groups)
 
 
 def resolve_reason_targets(groups: list[Group], categories: list[str],
                            reasons: list[str], cat_alias: dict[str, str],
-                           reason_alias: dict[str, str]) -> list[tuple[str, str]]:
-    """带缓存的入口：同一组（分组, 分类, 原因）只算一次。"""
-    key = (tuple(g.label for g in groups), tuple(categories), tuple(reasons))
-    hit = _REASON_CACHE.get(key)
-    if hit is not None:
-        return list(hit)
-    out = _resolve_reason_targets_uncached(
+                           reason_alias: dict[str, str],
+                           cache: dict[tuple, list[tuple[str, str]]] | None = None
+                           ) -> list[tuple[str, str]]:
+    """把一级原因落到模板行；传入局部 cache 时按完整结构键缓存，绝不跨表串键。"""
+    if cache is not None:
+        key = (_groups_signature(groups), tuple(categories), tuple(reasons))
+        hit = cache.get(key)
+        if hit is not None:
+            return list(hit)
+        out = _resolve_reason_targets_uncached(
+            groups, categories, reasons, cat_alias, reason_alias)
+        if len(cache) < 20000:
+            cache[key] = list(out)
+        return out
+    return _resolve_reason_targets_uncached(
         groups, categories, reasons, cat_alias, reason_alias)
-    if len(_REASON_CACHE) < 20000:
-        _REASON_CACHE[key] = list(out)
-    return out
 
 
 def _resolve_reason_targets_uncached(groups: list[Group], categories: list[str],
@@ -1219,6 +1367,7 @@ def aggregate(std: pd.DataFrame, cfg: dict, layout: Layout,
     # 逐行重跑 11 条项目正则 + 5 条日期正则是 1000 文件时的主要瓶颈。
     proj_cache: dict[tuple[str, str], str | None] = {}
     date_cache: dict[tuple[str, str, str], object] = {}
+    reason_cache: dict[tuple, list[tuple[str, str]]] = {}
 
     for row in std.itertuples(index=False):
         record = row._asdict()
@@ -1260,13 +1409,16 @@ def aggregate(std: pd.DataFrame, cfg: dict, layout: Layout,
             if spec["agg"] != "count":
                 acc = agg.m(bucket)
                 if spec["agg"] == "count_distinct":
-                    acc["set"].add(str(record.get("call_id") or "").strip())
+                    raw_val = (record.get(f"measure_{bucket}")
+                               if spec.get("expr") else record.get("call_id"))
+                    token = (str(raw_val).strip()
+                             if raw_val is not None and not (isinstance(raw_val, float) and pd.isna(raw_val))
+                             else "")
+                    if token:
+                        acc["set"].add(token)
                 else:
-                    try:
-                        num = float(record.get(f"measure_{bucket}"))
-                    except (TypeError, ValueError):
-                        num = None
-                    if num is not None:
+                    num = _parse_numeric_scalar(record.get(f"measure_{bucket}"))
+                    if num is not None and math.isfinite(num):
                         acc["sum"] += num
                         acc["n"] += 1
                         acc["min"] = num if acc["min"] is None else min(acc["min"], num)
@@ -1295,7 +1447,7 @@ def aggregate(std: pd.DataFrame, cfg: dict, layout: Layout,
         reasons = split_multi(record.get("reason1"))
         # 由一级原因自身决定落哪个分组，与标签书写顺序无关
         hits = resolve_reason_targets(groups, categories, reasons,
-                                      cat_alias, reason_alias)
+                                      cat_alias, reason_alias, cache=reason_cache)
         if not hits:
             _note_unmapped(agg, categories[0] if categories else "",
                            reasons[0] if reasons else "")
@@ -1354,14 +1506,25 @@ def _is_formula(ws, row: int, col: int) -> bool:
     return isinstance(v, str) and v.startswith("=")
 
 
+_EXCEL_NUMBER_FORMATS = {
+    "int": "0",
+    "float": "0.00",
+    "percent": "0.00%",
+    "currency": "#,##0.00",
+}
+
+
 def write_workbook(aggs: dict[str, ProjectAgg], detail: pd.DataFrame, layout: Layout,
                    cfg: dict, paths: dict[str, Path], stamp: str) -> Path:
     template = paths["template_excel"]
     if not template.exists():
         raise ConfigError(f"模板不存在: {template}")
+    _validate_xlsx(template)
+    safe_stamp = _safe_stamp(stamp)
+    safe_title = _safe_filename_part(cfg["report"].get("title", "汇总日报"), "汇总日报")
     out_dir = paths["output_dir"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{cfg['report'].get('title', '汇总日报')}_{stamp}.xlsx"
+    out_path = out_dir / f"{safe_title}_{safe_stamp}.xlsx"
     if out_path.exists() and cfg["app"].get("backup_before_write", True):
         try:
             backup_file(out_path, paths["backup_dir"])
@@ -1369,69 +1532,84 @@ def write_workbook(aggs: dict[str, ProjectAgg], detail: pd.DataFrame, layout: La
             logging.warning("备份旧输出失败（文件可能正被 Excel 打开），继续: %s", e)
 
     wb = load_workbook(template)
-    ws = wb[layout.sheet]
-    exclude_blank = bool(cfg["ingest"].get("volume_exclude_blank", False))
-    written = 0
-
-    for project, col in layout.project_cols.items():
-        agg = aggs.get(project)
-        volume = agg.volume(exclude_blank) if agg else 0
-        n_pass = agg.value("pass", cfg) if agg else 0
-        n_fail = agg.value("fail", cfg) if agg else 0
-        n_opt = agg.value("optimize", cfg) if agg else 0
-
-        # 日期写成文本：2026/10/15 或 2026/10/14-15；当天没有该项目的任务就写 N/A
-        cell = ws.cell(layout.date_row, col)
-        no_date = str(cfg["excel"].get("no_date_text", "N/A"))
-        text = (agg.date_text() if agg else None) or no_date
-        cell.value = text
-        cell.number_format = "General"
-
-        for row, value in ((layout.volume_row, volume), (layout.pass_row, n_pass),
-                           (layout.fail_row, n_fail), (layout.optimize_row, n_opt)):
-            if not _is_formula(ws, row, col):
-                ws.cell(row, col).value = int(value)
-
-        for groups, data in ((layout.fail_groups, agg.fail_breakdown if agg else {}),
-                             (layout.opt_groups, agg.opt_breakdown if agg else {})):
-            for group in groups:
-                subtotal = 0
-                for child_label, child_row in group.children.items():
-                    count = int(data.get((group.label, child_label), 0))
-                    subtotal += count
-                    if not _is_formula(ws, child_row, col):
-                        # 没有数字就空着，不写 0
-                        ws.cell(child_row, col).value = count if count else None
-                if not _is_formula(ws, group.row, col):
-                    ws.cell(group.row, col).value = subtotal if subtotal else None
-        written += 1
-
-    if bool(cfg["excel"].get("fill_detail", True)):
-        _write_detail_sheet(wb, detail, cfg)
-
-    if bool(cfg["excel"].get("force_full_recalc", True)):
-        try:
-            wb.calculation.fullCalcOnLoad = True
-            wb.calculation.forceFullCalc = True
-            wb.calculation.calcMode = "auto"
-        except Exception:  # pragma: no cover - 老版本 openpyxl 兜底
-            pass
-
-    # 写之前先看一眼有没有 Excel 锁文件，能提前提醒（真正的兜底在下面的 save）
-    lock_file = out_dir / f"~${out_path.name}"
-    if lock_file.exists():
-        logging.warning("检测到「%s」正在 Excel 里打开（存在 %s）。建议先关掉再跑，"
-                        "否则本次会写成带时间戳的副本。", out_path.name, lock_file.name)
-
     try:
-        wb.save(out_path)
-    except PermissionError:
-        # 目标文件正被 Excel 打开（目录里有 ~$ 锁文件）→ 换个文件名写，别把整批搞挂
-        alt = out_dir / f"{out_path.stem}_{datetime.now():%H%M%S}{out_path.suffix}"
-        wb.save(alt)
-        logging.warning("目标文件正被占用（多半是 Excel 打开着 %s），已改写到 %s",
-                        out_path.name, alt.name)
-        out_path = alt
+        ws = wb[layout.sheet]
+        exclude_blank = bool(cfg["ingest"].get("volume_exclude_blank", False))
+        written = 0
+
+        for project, col in layout.project_cols.items():
+            agg = aggs.get(project)
+            volume = agg.volume(exclude_blank) if agg else 0
+            n_pass = agg.value("pass", cfg) if agg else 0
+            n_fail = agg.value("fail", cfg) if agg else 0
+            n_opt = agg.value("optimize", cfg) if agg else 0
+
+            # 日期写成文本：2026/10/15 或 2026/10/14-15；当天没有该项目的任务就写 N/A
+            cell = ws.cell(layout.date_row, col)
+            no_date = str(cfg["excel"].get("no_date_text", "N/A"))
+            text = (agg.date_text() if agg else None) or no_date
+            cell.value = _sanitize_excel_cell(text)
+            cell.number_format = "General"
+
+            if not _is_formula(ws, layout.volume_row, col):
+                ws.cell(layout.volume_row, col).value = int(volume)
+
+            for bucket, row, value in (
+                ("pass", layout.pass_row, n_pass),
+                ("fail", layout.fail_row, n_fail),
+                ("optimize", layout.optimize_row, n_opt),
+            ):
+                if not _is_formula(ws, row, col):
+                    spec = _measure_spec(cfg, bucket)
+                    target_cell = ws.cell(row, col)
+                    if spec["format"] == "int":
+                        target_cell.value = int(round(value))
+                    else:
+                        target_cell.value = float(value)
+                        target_cell.number_format = _EXCEL_NUMBER_FORMATS[spec["format"]]
+
+            for groups, data in ((layout.fail_groups, agg.fail_breakdown if agg else {}),
+                                 (layout.opt_groups, agg.opt_breakdown if agg else {})):
+                for group in groups:
+                    subtotal = 0
+                    for child_label, child_row in group.children.items():
+                        count = int(data.get((group.label, child_label), 0))
+                        subtotal += count
+                        if not _is_formula(ws, child_row, col):
+                            # 没有数字就空着，不写 0
+                            ws.cell(child_row, col).value = count if count else None
+                    if not _is_formula(ws, group.row, col):
+                        ws.cell(group.row, col).value = subtotal if subtotal else None
+            written += 1
+
+        if bool(cfg["excel"].get("fill_detail", True)):
+            _write_detail_sheet(wb, detail, cfg)
+
+        if bool(cfg["excel"].get("force_full_recalc", True)):
+            try:
+                wb.calculation.fullCalcOnLoad = True
+                wb.calculation.forceFullCalc = True
+                wb.calculation.calcMode = "auto"
+            except Exception:  # pragma: no cover - 老版本 openpyxl 兜底
+                pass
+
+        # 写之前先看一眼有没有 Excel 锁文件，能提前提醒（真正的兜底在下面的 save）
+        lock_file = out_dir / f"~${out_path.name}"
+        if lock_file.exists():
+            logging.warning("检测到「%s」正在 Excel 里打开（存在 %s）。建议先关掉再跑，"
+                            "否则本次会写成带时间戳的副本。", out_path.name, lock_file.name)
+
+        try:
+            wb.save(out_path)
+        except PermissionError:
+            # 目标文件正被 Excel 打开（目录里有 ~$ 锁文件）→ 换个文件名写，别把整批搞挂
+            alt = out_dir / f"{out_path.stem}_{_now(cfg):%H%M%S}{out_path.suffix}"
+            wb.save(alt)
+            logging.warning("目标文件正被占用（多半是 Excel 打开着 %s），已改写到 %s",
+                            out_path.name, alt.name)
+            out_path = alt
+    finally:
+        wb.close()
     logging.info("Excel 已写入 %d 个项目 → %s", written, out_path)
     return out_path
 
@@ -1445,10 +1623,14 @@ def _write_detail_sheet(wb, detail: pd.DataFrame, cfg: dict) -> None:
     slots = [("call_id", 1), ("task_desc", 2), ("result", 3), ("category", 4),
              ("reason1", 5), ("reason2", 6), ("note", 7), (None, 8),
              ("review", 9), ("review_note", 10)]
+    writable_cols = [col for key, col in slots if key is not None]
     need = max(len(detail) + 1, ws.max_row)
     for r in range(2, need + 1):
-        for c in range(1, 11):
-            ws.cell(r, c).value = None
+        for c in writable_cols:
+            cell = ws.cell(r, c)
+            if isinstance(cell, MergedCell) or _is_formula(ws, r, c):
+                continue
+            cell.value = None
     for i, row in enumerate(detail.itertuples(index=False), start=2):
         record = row._asdict()
         for key, col in slots:
@@ -1457,7 +1639,10 @@ def _write_detail_sheet(wb, detail: pd.DataFrame, cfg: dict) -> None:
             value = record.get(key)
             if value is None or (isinstance(value, float) and pd.isna(value)):
                 continue
-            ws.cell(i, col).value = value
+            cell = ws.cell(i, col)
+            if isinstance(cell, MergedCell):
+                continue
+            cell.value = _sanitize_excel_cell(value)
     logging.info("明细 sheet 已写入 %d 行", len(detail))
 
 
@@ -1564,25 +1749,54 @@ def run_qa(aggs: dict[str, ProjectAgg], layout: Layout, cfg: dict,
 # =============================================================================
 # 8. Markdown 日报
 # =============================================================================
+def _aggregate_overall_measure(live: list[ProjectAgg], bucket: str, cfg: dict) -> float | int:
+    """跨项目重新聚合度量（avg/min/max/count_distinct 从 m_acc 重新算，绝不直接 sum）。"""
+    spec = _measure_spec(cfg, bucket)
+    agg = spec["agg"]
+    if agg == "count":
+        return sum(a.count_of(bucket) for a in live)
+    accs = [a.m_acc[bucket] for a in live if bucket in a.m_acc]
+    if agg == "count_distinct":
+        merged: set = set()
+        for acc in accs:
+            merged.update(acc["set"])
+        out: float = float(len(merged))
+    elif agg == "sum":
+        out = sum(acc["sum"] for acc in accs)
+    elif agg == "avg":
+        tot_n = sum(acc["n"] for acc in accs)
+        out = (sum(acc["sum"] for acc in accs) / tot_n) if tot_n else 0.0
+    elif agg == "min":
+        vals = [acc["min"] for acc in accs if acc["min"] is not None]
+        out = min(vals) if vals else 0.0
+    elif agg == "max":
+        vals = [acc["max"] for acc in accs if acc["max"] is not None]
+        out = max(vals) if vals else 0.0
+    else:
+        return sum(a.count_of(bucket) for a in live)
+    return _format_measure(out, spec["format"])
+
+
 def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
                  cfg: dict, paths: dict[str, Path], stamp: str,
                  sources: list[dict], stats: dict | None = None) -> Path:
-    report_dir = paths["report_dir"] / stamp
+    safe_stamp = _safe_stamp(stamp)
+    report_dir = paths["report_dir"] / safe_stamp
     report_dir.mkdir(parents=True, exist_ok=True)
-    now = datetime.now()
+    now = _now(cfg)
     stats = stats or {}
     ing = cfg["ingest"]
     exclude_blank = bool(ing.get("volume_exclude_blank", False))
-    title = cfg["report"].get("title", "汇总日报")
+    title = str(cfg["report"].get("title", "汇总日报"))
 
     live = [aggs[p] for p in layout.project_cols if aggs.get(p) and aggs[p].n_rows]
     total = sum(a.volume(exclude_blank) for a in live)
-    # 三个状态可能配的是 sum/avg/distinct 等度量，报表要显示度量值而不是计数
+    # 三个状态可能配的是 sum/avg/distinct 等度量，报表从 m_acc 重新聚合，避免对 avg/min/max 求和
     count_mode = all(_measure_spec(cfg, k)["agg"] == "count"
                      for k in ("pass", "fail", "optimize"))
-    passed = sum(a.value("pass", cfg) for a in live)
-    failed = sum(a.value("fail", cfg) for a in live)
-    optimized = sum(a.value("optimize", cfg) for a in live)
+    passed = _aggregate_overall_measure(live, "pass", cfg)
+    failed = _aggregate_overall_measure(live, "fail", cfg)
+    optimized = _aggregate_overall_measure(live, "optimize", cfg)
     if count_mode:
         rate = f"{passed / total * 100:.2f}%" if total else "0.00%"
         err_rate = f"{failed / total * 100:.2f}%" if total else "0.00%"
@@ -1709,7 +1923,8 @@ def write_report(aggs: dict[str, ProjectAgg], layout: Layout, qa_result: dict,
               "- 若某项日报数量与平台对不上，先看上面 QA 提示里的差异说明。",
               ""]
 
-    path = report_dir / f"{title.replace(' ', '')}_{stamp}.md"
+    safe_title = _safe_filename_part(title.replace(" ", ""), "汇总日报")
+    path = report_dir / f"{safe_title}_{safe_stamp}.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     logging.info("日报已生成: %s", path)
     return path
@@ -1807,17 +2022,22 @@ def _run_replay(date_arg: str, cfg: dict, paths: dict[str, Path], layout: Layout
                 stamp: str, dry_run: bool) -> int:
     """重跑已归档的原始数据（模板改了要重出报告时用）。"""
     day = date_arg or stamp
-    src_dir = paths["processed_dir"] / day
-    if not src_dir.exists():
+    proc_root = paths["processed_dir"].resolve()
+    src_dir = (proc_root / day).resolve()
+    inside_proc = src_dir == proc_root or proc_root in src_dir.parents
+    if not inside_proc or not src_dir.exists():
         candidate = Path(day)
         if candidate.exists() and candidate.is_dir():
-            src_dir, day = candidate, candidate.name
+            src_dir = candidate.resolve()
+            day = _safe_filename_part(src_dir.name, stamp)
         else:
-            logging.error("找不到已处理目录: %s", src_dir)
+            logging.error("找不到已处理目录: %s", paths["processed_dir"] / day)
             logging.error("现在有的日期目录: %s",
                           [p.name for p in sorted(paths["processed_dir"].glob("*"))
                            if p.is_dir()][-5:])
             return 2
+    else:
+        day = _safe_stamp(day)
 
     files = collect_files(src_dir, cfg)
     if not files:
@@ -1864,7 +2084,7 @@ def skipped_table_files(download_dir: Path, matched: list[Path]) -> list[Path]:
 
 
 def scan_once(cfg: dict, paths: dict[str, Path], layout: Layout, stamp: str,
-              dry_run: bool = False) -> dict | None:
+              dry_run: bool = False, do_move: bool = True) -> dict | None:
     download = paths["download_dir"]
     download.mkdir(parents=True, exist_ok=True)
     files = collect_files(download, cfg)
@@ -1888,10 +2108,12 @@ def scan_once(cfg: dict, paths: dict[str, Path], layout: Layout, stamp: str,
     if not stable:
         return None
     try:
-        return process_files(stable, cfg, paths, layout, stamp, dry_run=dry_run)
+        return process_files(stable, cfg, paths, layout, stamp,
+                             dry_run=dry_run, do_move=do_move)
     except Exception as exc:
         logging.exception("批量处理失败: %s", exc)
-        _dump_failed(stable, paths, exc, cfg)
+        if not dry_run and do_move:
+            _dump_failed(stable, paths, exc, cfg)
         raise
 
 
@@ -2072,7 +2294,7 @@ def main(argv: list[str] | None = None) -> int:
     base = config_path.resolve().parent
     paths = resolve_paths(cfg, base)
 
-    stamp = args.date or f"{datetime.now():%Y%m%d}"
+    stamp = _safe_stamp(args.date) if args.date else f"{_now(cfg):%Y%m%d}"
 
     # case 总结不依赖 Excel 模板，也不写日志目录，先跑，避免桌面目录无权限时被日志拦住
     if args.case_summary is not None:
@@ -2092,9 +2314,12 @@ def main(argv: list[str] | None = None) -> int:
     if not paths["template_excel"].exists():
         logging.error("模板不存在: %s", paths["template_excel"])
         return 2
+    _validate_xlsx(paths["template_excel"])
     wb = load_workbook(paths["template_excel"], data_only=False)
-    layout = resolve_layout(wb, cfg)
-    wb.close()
+    try:
+        layout = resolve_layout(wb, cfg)
+    finally:
+        wb.close()
     logging.info("模板结构:\n    %s", layout.describe())
 
     if args.check:
@@ -2135,8 +2360,8 @@ def main(argv: list[str] | None = None) -> int:
             while True:
                 try:
                     scan_once(cfg, paths, layout,
-                              args.date or f"{datetime.now():%Y%m%d}",
-                              dry_run=args.dry_run)
+                              _safe_stamp(args.date) if args.date else f"{_now(cfg):%Y%m%d}",
+                              dry_run=args.dry_run, do_move=not args.no_move)
                 except Exception:
                     logging.exception("本轮处理异常，继续下一轮")
                 time.sleep(args.interval)
@@ -2144,7 +2369,7 @@ def main(argv: list[str] | None = None) -> int:
             logging.info("收到 Ctrl+C，退出")
         return 0
 
-    scan_once(cfg, paths, layout, stamp, dry_run=args.dry_run)
+    scan_once(cfg, paths, layout, stamp, dry_run=args.dry_run, do_move=not args.no_move)
     return 0
 
 

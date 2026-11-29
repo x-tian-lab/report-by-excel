@@ -67,8 +67,10 @@ class SilverTable:
     dropped_blank: int = 0
     dropped_duplicate: int = 0
     date_filtered: int = 0
+    dropped_rejected_rows: int = 0
     mapping: dict[str, str] = field(default_factory=dict)
     rejected: list[str] = field(default_factory=list)
+    rejected_files: set[str] = field(default_factory=set)
 
     @property
     def rows(self) -> int:

@@ -92,12 +92,18 @@ def main() -> int:
     print("\n[整条流水线 + 血缘清单]")
     from excelreport.pipeline import run_batch
 
-    summary = run_batch(files, cfg, paths, layout, "20261021", dry_run=True)
+    dry_summary = run_batch(files, cfg, paths, layout, "20261021", dry_run=True)
+    check("空跑不产出文件", dry_summary["excel"], None)
+    check("空跑不落盘血缘清单", dry_summary["manifest"], None)
+    check("空跑在内存保留清单摘要", bool(dry_summary["manifest_data"]["run_id"]), True)
+    check("空跑目录无 run-*.json", list((TMP / "日报").rglob("run-*.json")), [])
+
+    summary = run_batch(files, cfg, paths, layout, "20261021", dry_run=False, do_move=False)
     manifest_path = Path(summary["manifest"])
-    check("写了血缘清单", manifest_path.exists(), True)
+    check("正式运行写了血缘清单", manifest_path.exists(), True)
     doc = json.loads(manifest_path.read_text(encoding="utf-8"))
     check("清单有 run_id", bool(doc["run_id"]), True)
-    check("清单记录了 4 个阶段", len(doc["stages"]), 4)
+    check("清单记录了 6 个阶段", len(doc["stages"]), 6)
     check("清单记录了输入指纹", len(doc["inputs"]), 1)
     check("输入有 sha256", len(doc["inputs"][0]["sha256"]), 16)
     check("模板有指纹", len(doc["template"].get("sha256", "")), 16)
@@ -106,7 +112,6 @@ def main() -> int:
     check("校验包含项目映射", "gold.project_mapping_complete" in names, True)
     check("校验都有 severity",
           all(c["severity"] in ("error", "warn") for c in doc["checks"]), True)
-    check("空跑不产出文件", summary["excel"], None)
 
     print("\n[校验分级]")
     c = CheckResult(name="x", severity="error", passed=False, message="m")

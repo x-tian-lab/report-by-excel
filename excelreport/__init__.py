@@ -7,7 +7,7 @@
     main(["--once"])            # 等价于 python main.py --once
 """
 
-__version__ = "2.0.0"
+__version__ = "4.0.0"
 __all__ = ["__version__", "main"]
 
 

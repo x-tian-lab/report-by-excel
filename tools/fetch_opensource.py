@@ -53,33 +53,49 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from quant.sources.base import bar_is_final          # noqa: E402  与主链路同一套判断
+from quant.sources.base import bar_is_final, infer_kind  # noqa: E402  与主链路同一套判断
 
 DEFAULT_SYMBOLS = [
     "000001.SH", "000300.SH", "399001.SZ", "399006.SZ",
     "600519.SH", "000858.SZ", "300750.SZ", "601318.SH",
 ]
 
-INDEX_CODES = {"000001", "000300", "399001", "399006", "000905", "000016", "399005"}
+INDEX_SYMBOLS = {
+    "000001.SH", "000300.SH", "000905.SH", "000016.SH",
+    "399001.SZ", "399006.SZ", "399005.SZ",
+}
 
 COLUMNS = ["date", "symbol", "open", "high", "low", "close",
            "pre_close", "pct_chg", "volume", "amount", "is_final"]
 
+_COL_ALIASES = {
+    "日期": "date", "时间": "date",
+    "开盘": "open", "最高": "high", "最低": "low", "收盘": "close",
+    "昨收": "pre_close", "前收盘": "pre_close",
+    "涨跌幅": "pct_chg", "成交量": "volume", "成交额": "amount",
+}
+
 
 def split_symbol(symbol: str) -> tuple[str, str, str]:
-    """``600519.SH`` → (``600519``, ``SH``, ``stock``)。"""
-    code, market = symbol.split(".")
-    kind = "index" if code in INDEX_CODES else "stock"
+    """``600519.SH`` → (``600519``, ``SH``, ``stock``)；``000001.SZ`` 是平安银行而非指数。"""
+    sym = symbol.strip().upper()
+    code, market = sym.split(".")
+    kind = "index" if sym in INDEX_SYMBOLS else infer_kind(sym)
     return code, market, kind
 
 
 def _rows_from_df(df, sym: str, start: str, end: str, vol_factor: float = 1.0,
                   source: str = "") -> list[dict]:
-    """把各家 DataFrame 压成统一行。缺列即留空，绝不猜。"""
+    """把各家 DataFrame 压成统一行（兼容中文列名，先按日期升序再推算昨收/涨跌幅）。"""
     s, e = f"{start[:4]}-{start[4:6]}-{start[6:8]}", f"{end[:4]}-{end[4:6]}-{end[6:8]}"
-    cols = {c.lower(): c for c in df.columns}
-    rows: list[dict] = []
-    prev_close = None
+    cols: dict[str, str] = {}
+    for c in df.columns:
+        raw = str(c).strip()
+        canon = _COL_ALIASES.get(raw, raw.lower())
+        if canon not in cols:
+            cols[canon] = c
+
+    raw_rows: list[dict] = []
     for _, r in df.iterrows():
         d = str(r[cols["date"]])[:10]
         if d < s or d > e:
@@ -87,33 +103,33 @@ def _rows_from_df(df, sym: str, start: str, end: str, vol_factor: float = 1.0,
         close = float(r[cols["close"]])
         vol = r[cols["volume"]] if "volume" in cols else None
         amt = r[cols["amount"]] if "amount" in cols else None
-        pct = r[cols["pct_chg"]] if "pct_chg" in cols else (
-            r[cols["涨跌幅"]] if "涨跌幅" in cols else None)
+        pct = r[cols["pct_chg"]] if "pct_chg" in cols else None
         pre = r[cols["pre_close"]] if "pre_close" in cols else None
-
-        if pct is None and pre is not None and float(pre):
-            pct = round((close / float(pre) - 1) * 100, 4)
-        if pre is None:
-            # 源不给昨收就用上一根收盘补（区间第一根没有上一根，留空）
-            pre = prev_close
-            if pre is not None and pct is None:
-                pct = round((close / float(pre) - 1) * 100, 4) if pre else None
-        prev_close = close
-
-        rows.append({
+        raw_rows.append({
             "date": d, "symbol": sym,
             "open": float(r[cols["open"]]), "high": float(r[cols["high"]]),
             "low": float(r[cols["low"]]), "close": close,
-            "pre_close": float(pre) if pre is not None and pre == pre else None,
-            "pct_chg": float(pct) if pct is not None and pct == pct else None,
-            "volume": float(vol) * vol_factor if vol is not None and vol == vol else None,
-            "amount": float(amt) if amt is not None and amt == amt else None,
-            # 取数时刻就记下「这根收盘没收盘」：腾讯盘中会返回当天那根，
-            # 落 CSV 时不标记的话，下午再导入就会被当成收盘价
+            "pre_close": float(pre) if pre is not None and pre == pre and str(pre).strip() != "" else None,
+            "pct_chg": float(pct) if pct is not None and pct == pct and str(pct).strip() != "" else None,
+            "volume": float(vol) * vol_factor if vol is not None and vol == vol and str(vol).strip() != "" else None,
+            "amount": float(amt) if amt is not None and amt == amt and str(amt).strip() != "" else None,
             "is_final": bar_is_final(d),
         })
-    rows.sort(key=lambda x: x["date"])
-    return rows
+
+    # 先按交易日升序排列，再根据前一根收盘价补全缺失的 pre_close / pct_chg
+    raw_rows.sort(key=lambda x: x["date"])
+    prev_close = None
+    for row in raw_rows:
+        pre = row["pre_close"]
+        pct = row["pct_chg"]
+        close = row["close"]
+        if pre is None and prev_close is not None:
+            pre = prev_close
+            row["pre_close"] = pre
+        if pct is None and pre is not None and pre > 0:
+            row["pct_chg"] = round((close / pre - 1) * 100, 4)
+        prev_close = close
+    return raw_rows
 
 
 # --------------------------------------------------------------------- akshare

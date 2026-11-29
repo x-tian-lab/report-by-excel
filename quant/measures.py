@@ -37,10 +37,11 @@ def wilson(fails: int, volume: int, z: float = Z95) -> tuple[float, float]:
     """
     if volume <= 0:
         return (0.0, 0.0)
-    p = fails / volume
+    p = min(max(fails / volume, 0.0), 1.0)
     denom = 1 + z * z / volume
     center = (p + z * z / (2 * volume)) / denom
-    half = (z / denom) * math.sqrt(p * (1 - p) / volume + z * z / (4 * volume * volume))
+    radicand = max(0.0, p * (1 - p) / volume + z * z / (4 * volume * volume))
+    half = (z / denom) * math.sqrt(radicand)
     return (max(0.0, center - half), min(1.0, center + half))
 
 

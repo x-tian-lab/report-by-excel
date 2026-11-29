@@ -50,6 +50,9 @@ def run(conn, date: str, lookback: int = 14) -> list[Check]:
         return [_bad("fact.has_rows", "error", f"{date} 没有任何项目数据")]
 
     # ---- 错误级：数字本身不可信 -------------------------------------------
+    recon_total = conn.execute(
+        "SELECT COUNT(*) c FROM recon WHERE date=?", (date,)
+    ).fetchone()["c"]
     bad_recon = conn.execute(
         "SELECT * FROM recon WHERE date=? AND ok=0", (date,)
     ).fetchall()
@@ -59,6 +62,11 @@ def run(conn, date: str, lookback: int = 14) -> list[Check]:
             f"{len(bad_recon)} 项与日报对账不一致，本日比率不可用",
             [f"{r['project']}/{r['metric']}: 日报={r['expect']} 重算={r['actual']}"
              for r in bad_recon[:8]],
+        ))
+    elif recon_total == 0:
+        checks.append(_bad(
+            "recon.matches_daily_report", "warn",
+            "当日没有对账记录（未与上游日报比对）",
         ))
     else:
         checks.append(_ok("recon.matches_daily_report", "error", "与日报逐项一致"))

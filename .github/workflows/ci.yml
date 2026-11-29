@@ -31,6 +31,12 @@ jobs:
         run: python tests/test_families.py
       - name: 全流程自检
         run: python tests/selftest.py
+      - name: 量化中间层自检
+        run: python tests/test_quant_layer.py
+      - name: 行情适配层自检
+        run: python tests/test_market_layer.py
+      - name: 审查修复回归测试
+        run: python tests/test_fixes.py
 
       - name: 配置与模板结构校验
         run: python main.py --check --config tests/sandbox/config.yaml

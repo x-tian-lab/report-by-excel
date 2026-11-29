@@ -25,16 +25,17 @@ def run_batch(files: list[Path], cfg: dict, paths: dict[str, Path], layout,
               config_path: Path | None = None) -> dict:
     """跑完整条流水线，返回 summary（含 manifest 路径）。"""
     t0 = time.time()
-    cfg_path = Path(config_path or cfg.get("_config_path") or "")
+    raw_cfg_path = config_path or cfg.get("_config_path")
+    cfg_path = Path(raw_cfg_path) if raw_cfg_path else None
     cfg_sha = ""
-    if str(cfg_path) and cfg_path.exists():
+    if cfg_path is not None and cfg_path.is_file():
         cfg_sha = text_sha256(cfg_path.read_text(encoding="utf-8"))
     manifest = RunManifest(
         run_id=new_run_id(stamp),
         stamp=stamp,
         started_at=datetime.now().isoformat(timespec="seconds"),
         version=eng.VERSION,
-        config_path=str(cfg_path) if str(cfg_path) else "",
+        config_path=str(cfg_path) if cfg_path is not None else "",
         config_sha256=cfg_sha,
     )
     tpl = paths.get("template_excel")
@@ -127,8 +128,9 @@ def run_batch(files: list[Path], cfg: dict, paths: dict[str, Path], layout,
     if dry_run:
         summary["excel"] = None
         summary["report"] = None
+        summary["manifest"] = None
+        summary["manifest_data"] = manifest.to_dict()
         logging.info("空跑结束（未写文件），耗时 %.1f 秒", time.time() - t0)
-        _write_manifest(manifest, paths, stamp, summary)
         return summary
 
     # ---- 5/6 render ----
@@ -164,6 +166,9 @@ def run_batch(files: list[Path], cfg: dict, paths: dict[str, Path], layout,
     if do_move and bool(cfg["app"].get("move_after_process", True)):
         logging.info("[6/6] 归档源文件到已处理 …")
         for f in batch.files:
+            if f.name in silver.rejected_files:
+                logging.warning("      跳过归档被拒文件（保留原位）: %s", f.name)
+                continue
             if f.path.exists():
                 eng.move_source(f.path, paths["processed_dir"])
                 moved += 1

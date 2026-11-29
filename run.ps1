@@ -47,16 +47,33 @@ $py = $null
 $pyDesc = $null
 foreach ($c in $candidates) {
     $label = ($c.Exe + ' ' + ($c.Pre -join ' ')).Trim()
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        $real = & $c.Exe @($c.Pre) -c "import sys;print(sys.executable)" 2>$null
-    } catch { continue }
-    if (-not $real) { continue }
+        $real = (& $c.Exe @($c.Pre) -c "import sys;print(sys.executable)" 2>$null | Select-Object -First 1)
+        $probeRc = $LASTEXITCODE
+    } catch {
+        $real = $null
+        $probeRc = 1
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($probeRc -ne 0 -or -not $real) { continue }
     if ($real -match 'WindowsApps') {
         Info "  跳过 $label —— 这是微软商店的占位程序，不是真 Python" 'DarkYellow'
         continue
     }
-    $ok = & $c.Exe @($c.Pre) -c "import pandas, openpyxl" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $null = & $c.Exe @($c.Pre) -c "import pandas, openpyxl" 2>$null
+        $depRc = $LASTEXITCODE
+    } catch {
+        $depRc = 1
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($depRc -ne 0) {
         Info "  跳过 $label —— 缺 pandas / openpyxl" 'DarkYellow'
         continue
     }
@@ -116,8 +133,15 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 # ---------------------------------------------------------------- 预检 1：模板/配置
 Info "预检：配置与模板结构 ..." 'DarkCyan'
 $checkOut = Join-Path $logDir 'precheck.txt'
-& $py.Exe @($py.Pre) (Join-Path $here 'main.py') --check *> $checkOut
-if ($LASTEXITCODE -ne 0) {
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & $py.Exe @($py.Pre) (Join-Path $here 'main.py') --check *> $checkOut
+    $checkRc = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEAP
+}
+if ($checkRc -ne 0) {
     Write-Host ""
     Info "!! 预检没通过，已中止（避免把数据写到错误的位置）" 'Red'
     Get-Content $checkOut -Encoding UTF8 -ErrorAction SilentlyContinue |
@@ -168,12 +192,16 @@ Info "开始处理（读取导出文件可能需要 1~2 分钟，请勿关闭窗
 Write-Host "------------------------------------------------------------"
 
 $code = 0
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 try {
     & $py.Exe @($py.Pre) @argsList
     $code = $LASTEXITCODE
 } catch {
     Info "运行出错: $_" 'Red'
     $code = 1
+} finally {
+    $ErrorActionPreference = $prevEAP
 }
 
 Write-Host "------------------------------------------------------------"

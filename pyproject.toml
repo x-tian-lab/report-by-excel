@@ -36,7 +36,10 @@ Homepage = "https://github.com/x-tian-lab/report-by-excel"
 Issues = "https://github.com/x-tian-lab/report-by-excel/issues"
 
 [tool.setuptools]
-packages = ["excelreport"]
+packages = ["excelreport", "quant", "quant.sources"]
+
+[tool.setuptools.package-data]
+quant = ["*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

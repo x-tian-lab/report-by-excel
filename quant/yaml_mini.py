@@ -55,11 +55,20 @@ def _scalar(text: str):
     return text
 
 
+import re
+
+_INLINE_MAP_RE = re.compile(r"^[^:'\"]+:(?:\s|$)")
+
+
+def _is_seq_line(txt: str) -> bool:
+    return txt == "-" or txt.startswith("- ")
+
+
 def _map(lines: list[tuple[int, str]], i: int, indent: int):
     out: dict = {}
     while i < len(lines):
         ind, txt = lines[i]
-        if ind != indent or txt.startswith("- "):
+        if ind != indent or _is_seq_line(txt):
             break
         if ":" not in txt:
             raise ValueError(f"第 {i + 1} 行不是 key: value：{txt!r}")
@@ -73,6 +82,9 @@ def _map(lines: list[tuple[int, str]], i: int, indent: int):
         if i + 1 < len(lines) and lines[i + 1][0] > indent:
             val, i = _block(lines, i + 1, lines[i + 1][0])
             out[key] = val
+        elif i + 1 < len(lines) and lines[i + 1][0] == indent and _is_seq_line(lines[i + 1][1]):
+            val, i = _seq(lines, i + 1, indent)
+            out[key] = val
         else:
             out[key] = None
             i += 1
@@ -83,9 +95,9 @@ def _seq(lines: list[tuple[int, str]], i: int, indent: int):
     out: list = []
     while i < len(lines):
         ind, txt = lines[i]
-        if ind != indent or not txt.startswith("- "):
+        if ind != indent or not _is_seq_line(txt):
             break
-        rest = txt[2:].strip()
+        rest = txt[2:].strip() if txt.startswith("- ") else ""
         if not rest:
             if i + 1 < len(lines) and lines[i + 1][0] > indent:
                 val, i = _block(lines, i + 1, lines[i + 1][0])
@@ -94,13 +106,16 @@ def _seq(lines: list[tuple[int, str]], i: int, indent: int):
                 out.append(None)
                 i += 1
             continue
-        if ":" in rest and rest[0] not in "\"'":
-            sub = [(indent + 2, rest)]
+        if _INLINE_MAP_RE.match(rest) and rest[0] not in "\"'":
+            item_indent = indent + 2
+            sub = [(item_indent, rest)]
             j = i + 1
             while j < len(lines) and lines[j][0] > indent:
                 sub.append(lines[j])
                 j += 1
-            val, _ = _map(sub, 0, indent + 2)
+            val, consumed = _map(sub, 0, item_indent)
+            if consumed != len(sub):
+                raise ValueError(f"列表项内缩进错位：{sub[consumed][1]!r}")
             out.append(val)
             i = j
         else:
@@ -110,7 +125,7 @@ def _seq(lines: list[tuple[int, str]], i: int, indent: int):
 
 
 def _block(lines: list[tuple[int, str]], i: int, indent: int):
-    if lines[i][1].startswith("- "):
+    if _is_seq_line(lines[i][1]):
         return _seq(lines, i, indent)
     return _map(lines, i, indent)
 
@@ -126,5 +141,7 @@ def loads(text: str):
         lines.append((len(clean) - len(clean.lstrip(" ")), clean.strip()))
     if not lines:
         return {}
-    value, _ = _block(lines, 0, lines[0][0])
+    value, idx = _block(lines, 0, lines[0][0])
+    if idx != len(lines):
+        raise ValueError(f"缩进错位，无法继续解析：{lines[idx][1]!r}")
     return value

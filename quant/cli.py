@@ -23,6 +23,7 @@ sql      直接查指标库（下游/BI 手工取数用）
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import unicodedata
@@ -224,9 +225,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     print(f"指标库：{args.db}")
     result = ingest.run_ingest(root, Path(args.db), only=only, rebuild=args.rebuild)
 
-    conn = store.connect(Path(args.db))
-    calinfo = cal.build(conn, root)
-    conn.close()
+    with contextlib.closing(store.connect(Path(args.db))) as conn:
+        calinfo = cal.build(conn, root)
 
     print(f"\n入库 {result.days} 天 / {result.projects} 个项目·日")
     print(f"日历 {calinfo['days']} 天：有数 {calinfo['exported']}、"
@@ -248,16 +248,20 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ report
 def cmd_report(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    target = _norm_date(args.date) or store.latest_date(conn)
-    if not target:
-        print("指标库是空的，先跑 `python -m quant ingest`")
-        return 2
-    reg = load_registry(args.metrics)
-    brief = analyze.build_brief(conn, target, window=args.window, registry=reg)
-    trend_all = analyze.trend(conn, None, days=args.days, until=target)
-    projects = [r["project"] for r in conn.execute("SELECT DISTINCT project FROM dim_project ORDER BY project")]
-    project_trends = {p: analyze.trend(conn, p, days=args.days, until=target) for p in projects}
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        target = _norm_date(args.date) or store.latest_date(conn)
+        if not target:
+            print("指标库是空的，先跑 `python -m quant ingest`")
+            return 2
+        reg = load_registry(args.metrics)
+        brief = analyze.build_brief(conn, target, window=args.window, registry=reg)
+        trend_all = analyze.trend(conn, None, days=args.days, until=target)
+        projects = [r["project"] for r in conn.execute("SELECT DISTINCT project FROM dim_project ORDER BY project")]
+        project_trends = {p: analyze.trend(conn, p, days=args.days, until=target) for p in projects}
+        meta = {
+            "days": conn.execute("SELECT COUNT(DISTINCT date) c FROM fact_day_project").fetchone()["c"],
+            "projects": len(projects),
+        }
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -266,10 +270,6 @@ def cmd_report(args: argparse.Namespace) -> int:
     md_path = out_dir / f"brief_{target}.md"
     md_path.write_text(md, encoding="utf-8")
 
-    meta = {
-        "days": conn.execute("SELECT COUNT(DISTINCT date) c FROM fact_day_project").fetchone()["c"],
-        "projects": len(projects),
-    }
     html_path = out_dir / f"dashboard_{target}.html"
     html_path.write_text(
         render.render_dashboard_html({target: brief}, trend_all, project_trends, meta, reg),
@@ -382,8 +382,8 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ trend
 def cmd_trend(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    rows = analyze.trend(conn, args.project, days=args.days)
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        rows = analyze.trend(conn, args.project, days=args.days)
     if not rows:
         print("没有数据")
         return 2
@@ -401,10 +401,10 @@ def cmd_trend(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ check
 def cmd_check(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    summary = store.recon_summary(conn)
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        summary = store.recon_summary(conn)
+        bad = store.recon_failures(conn)
     print(f"对账项 {summary['total']} 条：一致 {summary['ok']}，不一致 {summary['bad']}")
-    bad = store.recon_failures(conn)
     if not bad:
         print("口径与上游日报一致 ✓")
         return 0
@@ -419,27 +419,26 @@ def cmd_check(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------ verify
 def cmd_verify(args: argparse.Namespace) -> int:
     """前视偏差自检：全库 vs 截断到当天的库，必须算出一模一样的结果。"""
-    conn = store.open_db(Path(args.db))
-    reg = load_registry(args.metrics)
-    targets = []
-    if args.date:
-        targets = [_norm_date(args.date)]
-    else:
-        targets = [d for d in store.dates(conn)][-args.last:]
-    bad = 0
-    for target in targets:
-        try:
-            res = guard.verify(conn, target, days=args.days, reg=reg)
-        except ValueError as exc:
-            print(f"{target}: 跳过（{exc}）")
-            continue
-        if res["ok"]:
-            print(f"{target}: 无前视偏差 ✓（比对 {res['checked']} 项）")
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        reg = load_registry(args.metrics)
+        if args.date:
+            targets = [_norm_date(args.date)]
         else:
-            bad += 1
-            print(f"{target}: !! 发现 {len(res['diffs'])} 处前视偏差")
-            for diff in res["diffs"][:10]:
-                print(f"    {diff['key']}: 全库={diff['full']} 截断={diff['sliced']}")
+            targets = [d for d in store.dates(conn)][-args.last:]
+        bad = 0
+        for target in targets:
+            try:
+                res = guard.verify(conn, target, days=args.days, reg=reg)
+            except ValueError as exc:
+                print(f"{target}: 跳过（{exc}）")
+                continue
+            if res["ok"]:
+                print(f"{target}: 无前视偏差 ✓（比对 {res['checked']} 项）")
+            else:
+                bad += 1
+                print(f"{target}: !! 发现 {len(res['diffs'])} 处前视偏差")
+                for diff in res["diffs"][:10]:
+                    print(f"    {diff['key']}: 全库={diff['full']} 截断={diff['sliced']}")
     print("-" * 60)
     print("全部通过：给任何一天出简报，都只用那天及之前的数据" if not bad
           else f"!! {bad} 天存在前视偏差，说明某处查询绕过了 as_of 边界")
@@ -448,10 +447,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ calendar
 def cmd_calendar(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    rows = conn.execute(
-        "SELECT * FROM dim_calendar ORDER BY date"
-    ).fetchall()
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        rows = conn.execute(
+            "SELECT * FROM dim_calendar ORDER BY date"
+        ).fetchall()
     if not rows:
         print("日历为空，先跑 ingest")
         return 2
@@ -479,85 +478,86 @@ def cmd_calendar(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------ attr
 def cmd_attr(args: argparse.Namespace) -> int:
     """归因：把 Δ 拆到原因上（shift-share 双重分解）。"""
-    conn = store.open_db(Path(args.db))
-    target = _norm_date(args.date) or store.latest_date(conn)
-    if not target:
-        print("指标库是空的，先跑 `python -m quant ingest`")
-        return 2
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        target = _norm_date(args.date) or store.latest_date(conn)
+        if not target:
+            print("指标库是空的，先跑 `python -m quant ingest`")
+            return 2
 
-    if args.project:
-        projects = [args.project]
-    else:
-        projects = [r["project"] for r in
-                    conn.execute("SELECT DISTINCT project FROM dim_project ORDER BY project")]
+        if args.project:
+            projects = [args.project]
+        else:
+            projects = [r["project"] for r in
+                        conn.execute("SELECT DISTINCT project FROM dim_project ORDER BY project")]
 
-    print(f"\n{target}　基线窗口 {args.window} 个有数日")
-    print("=" * 88)
-    skipped: list[str] = []
-    shown_notes: set[str] = set()
-    for name in projects:
-        try:
-            a = attrib.decompose(conn, target, name, window=args.window)
-        except ValueError:
-            # 当天没这个项目的数据 —— 攒起来最后一行说明，别每个项目刷一条
-            skipped.append(name)
-            continue
-        head = (f"{a.today_rate * 100:.2f}% / 基线 {a.base_rate * 100:.2f}%，"
-                f"Δ {a.delta_pp:+.2f}pp")
-        print(f"\n{name}　{a.verdict}（{head}）")
-        if not a.decomposable:
-            # 三个项目同一句理由，说一遍就够
-            if a.note not in shown_notes:
-                print(f"  {a.note}")
-                shown_notes.add(a.note)
-            continue
-        print("  " + _pad("原因", 22) + _pad("今日通话", 10) + _pad("贡献", 10)
-              + _pad("整体效应", 10) + _pad("结构效应", 10) + _pad("占比", 14)
-              + _pad("判断", 12) + "样本")
-        print("  " + "-" * 86)
-        for i in a.items[:args.top]:
-            contrib = _pp(i.contrib_pp) + "pp"
-            print("  " + _pad(i.reason1, 22) + _pad(i.today_calls, 10)
-                  + _pad(contrib, 10) + _pad(_pp(i.level_pp), 10)
-                  + _pad(_pp(i.mix_pp), 10)
-                  + _pad(i.share_text, 14) + _pad(i.kind, 12) + i.confidence)
-        cov = a.label_coverage
-        cov_text = f"{cov * 100:.0f}%"
-        if cov > 1.0:
-            cov_text += "（多标签重复计）"
-        print(f"  合计 {_pp(a.explained_pp, 2)}pp ＝ Δ {_pp(a.delta_pp, 2)}pp"
-              f"（残差 {_pp(a.residual_pp, 2)}pp，标记覆盖 {cov_text}）")
-        if a.note:
-            print(f"  注：{a.note}")
+        print(f"\n{target}　基线窗口 {args.window} 个有数日")
+        print("=" * 88)
+        skipped: list[str] = []
+        shown_notes: set[str] = set()
+        for name in projects:
+            try:
+                a = attrib.decompose(conn, target, name, window=args.window)
+            except ValueError:
+                # 当天没这个项目的数据 —— 攒起来最后一行说明，别每个项目刷一条
+                skipped.append(name)
+                continue
+            head = (f"{a.today_rate * 100:.2f}% / 基线 {a.base_rate * 100:.2f}%，"
+                    f"Δ {a.delta_pp:+.2f}pp")
+            print(f"\n{name}　{a.verdict}（{head}）")
+            if not a.decomposable:
+                # 三个项目同一句理由，说一遍就够
+                if a.note not in shown_notes:
+                    print(f"  {a.note}")
+                    shown_notes.add(a.note)
+                continue
+            print("  " + _pad("原因", 22) + _pad("今日通话", 10) + _pad("贡献", 10)
+                  + _pad("整体效应", 10) + _pad("结构效应", 10) + _pad("占比", 14)
+                  + _pad("判断", 12) + "样本")
+            print("  " + "-" * 86)
+            for i in a.items[:args.top]:
+                contrib = _pp(i.contrib_pp) + "pp"
+                print("  " + _pad(i.reason1, 22) + _pad(i.today_calls, 10)
+                      + _pad(contrib, 10) + _pad(_pp(i.level_pp), 10)
+                      + _pad(_pp(i.mix_pp), 10)
+                      + _pad(i.share_text, 14) + _pad(i.kind, 12) + i.confidence)
+            cov = a.label_coverage
+            cov_text = f"{cov * 100:.0f}%"
+            if cov > 1.0:
+                cov_text += "（多标签重复计）"
+            print(f"  合计 {_pp(a.explained_pp, 2)}pp ＝ Δ {_pp(a.delta_pp, 2)}pp"
+                  f"（残差 {_pp(a.residual_pp, 2)}pp，标记覆盖 {cov_text}）")
+            if a.note:
+                print(f"  注：{a.note}")
 
-    if skipped:
-        print(f"\n跳过（当天没有这些项目的数据）：{'、'.join(skipped)}")
+        if skipped:
+            print(f"\n跳过（当天没有这些项目的数据）：{'、'.join(skipped)}")
 
-    if not args.project:
-        split = attrib.project_split(conn, target, window=args.window)
-        print(f"\n项目层（{split['verdict']}，整体 Δ {split['delta_pp']:+.2f}pp）")
-        print("  " + _pad("项目", 22) + _pad("今日不通过", 12) + _pad("基线不通过", 12)
-              + _pad("贡献", 12) + "占总 Δ")
-        print("  " + "-" * 66)
-        for s in split["items"]:
-            pct = round(s.share_of_delta * 100)
-            share = "—" if abs(pct) < 1 else f"{pct:+d}%"
-            print("  " + _pad(s.project, 22) + _pad(s.today_failed, 12)
-                  + _pad(s.base_failed, 12) + _pad(f"{_pp(s.contrib_pp, 2)}pp", 12)
-                  + share)
-        print(f"  残差 {_pp(split['residual_pp'], 2)}pp")
+        if not args.project:
+            split = attrib.project_split(conn, target, window=args.window)
+            print(f"\n项目层（{split['verdict']}，整体 Δ {split['delta_pp']:+.2f}pp）")
+            print("  " + _pad("项目", 22) + _pad("今日不通过", 12) + _pad("基线不通过", 12)
+                  + _pad("贡献", 12) + "占总 Δ")
+            print("  " + "-" * 66)
+            for s in split["items"]:
+                pct = round(s.share_of_delta * 100)
+                share = "—" if abs(pct) < 1 else f"{pct:+d}%"
+                print("  " + _pad(s.project, 22) + _pad(s.today_failed, 12)
+                      + _pad(s.base_failed, 12) + _pad(f"{_pp(s.contrib_pp, 2)}pp", 12)
+                      + share)
+            print(f"  残差 {_pp(split['residual_pp'], 2)}pp")
     return 0
 
 
 # ------------------------------------------------------------------ market
 def cmd_market_fetch(args: argparse.Namespace) -> int:
     """取行情 → 入库 → （默认）顺手出简报。一条命令跑完，才叫全流程。"""
-    conn = store.connect(Path(args.db))
     symbols = sources.parse_symbols(args.symbols)
     raw_dir = Path(args.db).parent / "raw" / args.source
     print(f"数据源：{args.source}　标的 {len(symbols)} 个　每只约 {args.days} 根日线")
     report = sources.pull(symbols, days=args.days, source=args.source, raw_dir=raw_dir)
-    stat = market.store(conn, report)
+    with contextlib.closing(store.connect(Path(args.db))) as conn:
+        stat = market.store(conn, report)
+        latest = market.last_final_date(conn)
     print(f"入库 {stat['bars']} 根 K 线 / {stat['symbols']} 个标的")
     if report.note:
         print(f"!! {report.note}")
@@ -565,9 +565,7 @@ def cmd_market_fetch(args: argparse.Namespace) -> int:
         print(f"!! {len(report.failures)} 个标的没取到：")
         for sym, why in report.failures[:5]:
             print(f"   - {sym}: {why}")
-    latest = market.last_final_date(conn)
     print(f"最新已收盘交易日：{latest}")
-    conn.close()
 
     if args.no_report:
         print("\n下一步：python -m quant market report")
@@ -577,22 +575,21 @@ def cmd_market_fetch(args: argparse.Namespace) -> int:
 
 def cmd_market_load(args: argparse.Namespace) -> int:
     """从本地 CSV 导入（离线重放 / 换源兜底），走的是与 API 相同的入库路径。"""
-    conn = store.connect(Path(args.db))
     report = sources.load_csv([Path(f) for f in args.files])
-    stat = market.store(conn, report)
+    with contextlib.closing(store.connect(Path(args.db))) as conn:
+        stat = market.store(conn, report)
     print(f"读入 {stat['symbols']} 个标的 / {stat['bars']} 根 K 线（源：csv）")
     for sym, why in report.failures:
         print(f"!! {sym}: {why}")
-    conn.close()
     if args.no_report:
         return 0
     return cmd_market_report(args)
 
 
 def cmd_market_report(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    reg = metrics_mod.load(Path(args.metrics), base_columns=metrics_mod.BAR_COLUMNS)
-    brief = market.build_brief(conn, _norm_date(args.date), registry=reg)
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        reg = metrics_mod.load(Path(args.metrics), base_columns=metrics_mod.BAR_COLUMNS)
+        brief = market.build_brief(conn, _norm_date(args.date), registry=reg)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -648,10 +645,11 @@ def cmd_market_report(args: argparse.Namespace) -> int:
 
 
 def cmd_market_quality(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    checks = market.quality(conn)
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        checks = market.quality(conn, persist=True)
+        last_day = market.last_final_date(conn)
     bad = [c for c in checks if not c.ok]
-    print(f"\n行情数据检查（{market.last_final_date(conn)}）")
+    print(f"\n行情数据检查（{last_day}）")
     print("=" * 78)
     for c in checks:
         mark = "✓" if c.ok else ("✗" if c.level == "error" else "!")
@@ -664,22 +662,22 @@ def cmd_market_quality(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ sql
 def cmd_sql(args: argparse.Namespace) -> int:
-    conn = store.open_db(Path(args.db))
-    try:
-        cur = conn.execute(args.query)
-    except Exception as exc:
-        print(f"SQL 出错：{exc}")
-        return 2
-    if cur.description is None:
-        conn.commit()
-        print("OK")
+    with contextlib.closing(store.open_db(Path(args.db))) as conn:
+        try:
+            cur = conn.execute(args.query)
+        except Exception as exc:
+            print(f"SQL 出错：{exc}")
+            return 2
+        if cur.description is None:
+            conn.commit()
+            print("OK")
+            return 0
+        cols = [d[0] for d in cur.description]
+        print("  ".join(f"{c:<14}" for c in cols))
+        print("-" * (16 * len(cols)))
+        for row in cur.fetchall():
+            print("  ".join(f"{str(v)[:14]:<14}" for v in row))
         return 0
-    cols = [d[0] for d in cur.description]
-    print("  ".join(f"{c:<14}" for c in cols))
-    print("-" * (16 * len(cols)))
-    for row in cur.fetchall():
-        print("  ".join(f"{str(v)[:14]:<14}" for v in row))
-    return 0
 
 
 # ------------------------------------------------------------------ 入口

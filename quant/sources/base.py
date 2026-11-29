@@ -31,7 +31,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+    _SH_TZ = ZoneInfo("Asia/Shanghai")
+except Exception:  # pragma: no cover - Windows 缺少 tzdata 时回退 UTC+8
+    _SH_TZ = timezone(timedelta(hours=8))
 
 
 class SourceError(RuntimeError):
@@ -88,8 +94,12 @@ class Fetched:
 
 _SYM_RE = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
 
-#: 指数代码段 → 市场。只用来做「裸代码」的兜底推断，显式写了后缀就以用户为准。
+#: 指数代码段 → 市场。只用来做「裸代码」的歧义拦截，完整代码按 _INDEX_SYMBOLS 判定。
 _INDEX_HINTS = {"000001", "000300", "000905", "000016", "399001", "399006", "399005"}
+_INDEX_SYMBOLS = {
+    "000001.SH", "000300.SH", "000905.SH", "000016.SH",
+    "399001.SZ", "399006.SZ", "399005.SZ",
+}
 
 
 def normalize_symbol(text: str) -> str:
@@ -135,9 +145,8 @@ def market_of(symbol: str) -> str:
 
 
 def infer_kind(symbol: str) -> str:
-    """指数 vs 个股：只看代码段。个股 6 位，指数用沪深交易所的指数段。"""
-    code = symbol.split(".")[0]
-    return "index" if code in _INDEX_HINTS else "stock"
+    """指数 vs 个股：必须结合市场后缀判断（如 000001.SH 是上证指数，000001.SZ 是平安银行）。"""
+    return "index" if symbol.upper() in _INDEX_SYMBOLS else "stock"
 
 
 def now_stamp() -> str:
@@ -149,14 +158,17 @@ CLOSE_TIME = (15, 5)
 
 
 def bar_is_final(date: str, now: datetime | None = None) -> int:
-    """这根 K 线是不是「已收盘」。
+    """这根 K 线是不是「已收盘」（按北京时间 Asia/Shanghai 判定）。
 
     今天这根在收盘前都不算定型，历史日期一律算定型。**任何源都要过这一步**：
     腾讯的接口在盘中就会返回当天那根（成交额只有半天），新浪要等到第二天才有。
     如果 CSV / 第三方取数器直接把当天那根标成已收盘，「今日涨跌」就会变成
     一个随时在变的临时值，同一份报告早晚各跑一次结论不一样。
     """
-    now = now or datetime.now()
+    if now is None:
+        now = datetime.now(_SH_TZ)
+    elif now.tzinfo is not None:
+        now = now.astimezone(_SH_TZ)
     if date != now.strftime("%Y-%m-%d"):
         return 1
     return 1 if (now.hour, now.minute) >= CLOSE_TIME else 0

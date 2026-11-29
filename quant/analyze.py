@@ -130,23 +130,44 @@ def _verdict(fails: int, volume: int, base_failed: int, base_volume: int) -> tup
     return "恶化(显著)", ci, base_ci, today - base, effect
 
 
-def _baseline(conn, project: str, date: str, window: int) -> tuple[int, int, int]:
-    """近 window 天合并基线（不含当天）。返回 (质检量, 不通过, 天数)。"""
-    rows = conn.execute(
-        """SELECT qc_volume, failed FROM fact_day_project
+def _baseline_rows(conn, project: str, date: str, window: int) -> list:
+    """近 window 个有数日原始行（不含当天），供计数和原因基线共用。"""
+    return conn.execute(
+        """SELECT date, qc_volume, failed FROM fact_day_project
            WHERE project=? AND date<? ORDER BY date DESC LIMIT ?""",
         (project, date, window),
     ).fetchall()
+
+
+def _baseline(conn, project: str, date: str, window: int) -> tuple[int, int, int]:
+    """近 window 天合并基线（不含当天）。返回 (质检量, 不通过, 天数)。"""
+    rows = _baseline_rows(conn, project, date, window)
     return (sum(r["qc_volume"] for r in rows), sum(r["failed"] for r in rows), len(rows))
 
 
-def _baseline_reasons(conn, project: str, date: str, window: int) -> tuple[dict, int]:
-    rows = conn.execute(
-        """SELECT date FROM fact_day_project WHERE project=? AND date<?
-           ORDER BY date DESC LIMIT ?""",
-        (project, date, window),
+def _global_baseline(conn, date: str, window: int) -> tuple[int, int, int]:
+    """统一全局日期窗口的近 window 天基线（不含当天，含当日无数据但在基线期有数据的项目）。"""
+    day_rows = conn.execute(
+        """SELECT DISTINCT date FROM fact_day_project
+           WHERE date<? ORDER BY date DESC LIMIT ?""",
+        (date, window),
     ).fetchall()
-    days = [r["date"] for r in rows]
+    days = [r["date"] for r in day_rows]
+    if not days:
+        return (0, 0, 0)
+    q = ",".join("?" * len(days))
+    row = conn.execute(
+        f"SELECT SUM(qc_volume) v, SUM(failed) f FROM fact_day_project WHERE date IN ({q})",
+        days,
+    ).fetchone()
+    return (int(row["v"] or 0), int(row["f"] or 0), len(days))
+
+
+def _baseline_reasons(conn, project: str, date: str, window: int,
+                      days: list[str] | None = None) -> tuple[dict, int]:
+    if days is None:
+        rows = _baseline_rows(conn, project, date, window)
+        days = [r["date"] for r in rows]
     if not days:
         return {}, 0
     marks: dict[tuple[str, str], int] = {}
@@ -191,6 +212,7 @@ def build_brief(conn, date: str, window: int = 7, registry=None) -> DailyBrief:
     dims = {r["project"]: r for r in conn.execute("SELECT * FROM dim_project")}
     brief = DailyBrief(date=date, window=window)
 
+    sw = cal.same_weekday(conn, date)
     for row in rows:
         project = row["project"]
         dim = dims.get(project)
@@ -203,7 +225,10 @@ def build_brief(conn, date: str, window: int = 7, registry=None) -> DailyBrief:
             business_fail=row["business_fail"], infra_fail=row["infra_fail"],
             reason_marks=row["reason_marks"],
         )
-        base_volume, base_failed, base_days = _baseline(conn, project, date, window)
+        base_rows = _baseline_rows(conn, project, date, window)
+        base_dates = [r["date"] for r in base_rows]
+        base_volume = sum(r["qc_volume"] for r in base_rows)
+        base_failed = sum(r["failed"] for r in base_rows)
         pb.base_volume, pb.base_failed = base_volume, base_failed
         verdict, ci, base_ci, delta, effect = _verdict(
             pb.failed, pb.qc_volume, base_failed, base_volume)
@@ -217,8 +242,8 @@ def build_brief(conn, date: str, window: int = 7, registry=None) -> DailyBrief:
         pb.z = M.robust_z(pb.fail_rate, history) if len(history) >= MIN_POINTS else None
         pb.z_verdict = M.z_label(pb.z)
 
-        # 原因与漂移
-        base_marks, _ = _baseline_reasons(conn, project, date, window)
+        # 原因与漂移（复用上面取过的 base_dates，不再重复查 fact_day_project）
+        base_marks, _ = _baseline_reasons(conn, project, date, window, days=base_dates)
         base_total = sum(base_marks.values())
         today_rows = conn.execute(
             """SELECT category, reason1, calls, marks FROM fact_reason
@@ -258,7 +283,6 @@ def build_brief(conn, date: str, window: int = 7, registry=None) -> DailyBrief:
         pb.cusum = changepoint.detect(hist_rates)
         pb.cusum_text = changepoint.describe(pb.cusum, hist_dates)
 
-        sw = cal.same_weekday(conn, date)
         if sw:
             sw_row = conn.execute(
                 "SELECT qc_volume, failed FROM fact_day_project WHERE date=? AND project=?",
@@ -274,11 +298,9 @@ def build_brief(conn, date: str, window: int = 7, registry=None) -> DailyBrief:
                      "business_fail", "infra_fail"):
             setattr(brief, attr, getattr(brief, attr) + getattr(pb, attr))
 
-    # 全局
-    base_volume = sum(p.base_volume for p in brief.projects)
-    base_failed = sum(p.base_failed for p in brief.projects)
-    brief.baseline_days = max((_baseline(conn, p.project, date, window)[2] for p in brief.projects),
-                              default=0)
+    # 全局：按统一全局日期窗口计算基线，避免新老项目基线天数不等造成权重失真
+    base_volume, base_failed, base_days = _global_baseline(conn, date, window)
+    brief.baseline_days = base_days
     verdict, ci, base_ci, delta, _ = _verdict(brief.failed, brief.qc_volume, base_failed, base_volume)
     brief.verdict, brief.ci, brief.base_ci = verdict, ci, base_ci
     brief.fail_rate = M.rate(brief.failed, brief.qc_volume)
@@ -287,7 +309,7 @@ def build_brief(conn, date: str, window: int = 7, registry=None) -> DailyBrief:
 
     brief.recon_bad = [dict(r) for r in store.recon_failures(conn, date)]
     brief.coverage = coverage(conn, date)
-    brief.same_weekday = cal.same_weekday(conn, date) or ""
+    brief.same_weekday = sw or ""
     brief.calendar_gaps = cal.gaps(conn, _shift(conn, date, 14), date)
     brief.checks = quality.run(conn, date)
     brief.qa = quality.summary(brief.checks)

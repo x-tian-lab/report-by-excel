@@ -343,6 +343,21 @@ def run_one(key: str, label: str, pollute, n_files: int, seed: int) -> dict:
                 mismatches.append(
                     f"{project}.{bucket}: {have.get(bucket, 0)} != {want[bucket]}")
 
+    # text_numbers：额外抽检文本金额（千分位/货币符号/前导撇号）实际可解析为有限浮点
+    if key == "text_numbers":
+        sample_vals = ["1,234.56", "￥1,234.56", "USD 1,234.56", "'1234.56"]
+        for raw_v in sample_vals:
+            parsed = eng._parse_numeric_scalar(raw_v)
+            if parsed is None or abs(parsed - 1234.56) > 1e-6:
+                mismatches.append(f"text_numbers parse({raw_v!r}) = {parsed!r}")
+
+    # multi_value：额外校验全部 5 种分隔符（含 | 和 /）均能拆分并落位
+    if key == "multi_value":
+        for sep in SEPS:
+            parts = eng.split_multi(f"分类一{sep}分类二")
+            if parts != ["分类一", "分类二"]:
+                mismatches.append(f"multi_value split({sep!r}) = {parts!r}")
+
     return {
         "method": key,
         "label": label,

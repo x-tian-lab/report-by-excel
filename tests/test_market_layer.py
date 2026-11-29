@@ -102,6 +102,8 @@ def test_symbols() -> None:
     check("去重保序", parse_symbols("600519.SH, 600519.SH,000001.SZ") ==
           ["600519.SH", "000001.SZ"])
     check("指数识别", infer_kind("000300.SH") == "index")
+    check("上证指数识别", infer_kind("000001.SH") == "index")
+    check("平安银行是股票而非指数", infer_kind("000001.SZ") == "stock")
     check("个股识别", infer_kind("600519.SH") == "stock")
 
 
@@ -216,19 +218,38 @@ def test_no_lookahead() -> None:
     print("[market] 无前视")
     conn, _ = _db()
     bars = _bars("600519.SH", n=40)
+    # 在未来日期注入 OHLC 脏数据与盘中 bar，验证历史简报不受未来污染也不静默写库
+    bars[-1] = Bar(**{**bars[-1].as_row(), "high": bars[-1].close - 5.0, "is_final": 1})
+    bars.append(Bar(**{**bars[-1].as_row(), "date": "2026-03-01", "high": bars[-1].close + 1.0,
+                       "is_final": 0}))
     MK.store(conn, type("R", (), {"fetched": [_fetched("600519.SH", bars)]})())
     cut = bars[19].date
+
+    # 构造只包含 <= cut 的独立截断库
+    cut_conn, _ = _db()
+    MK.store(cut_conn, type("R", (), {"fetched": [_fetched("600519.SH", bars[:20])]})())
+
     part = MK.build_brief(conn, cut)
+    sliced = MK.build_brief(cut_conn, cut)
     full = MK.build_brief(conn)
+
     check("指定日期的收盘价 = 那天的收盘价",
           abs(part.by_symbol("600519.SH").close - bars[19].close) < 1e-9,
           f"{part.by_symbol('600519.SH').close} vs {bars[19].close}")
-    check("指定日期不受之后数据影响",
-          part.by_symbol("600519.SH").ma5 == MK.build_brief(conn, cut).by_symbol(
-              "600519.SH").ma5)
-    check("全量简报用的是最后一天",
-          abs(full.by_symbol("600519.SH").close - bars[-1].close) < 1e-9)
+    p_s = part.by_symbol("600519.SH")
+    s_s = sliced.by_symbol("600519.SH")
+    check("全库 vs 截断库：均线/波动/z/裁决一致",
+          p_s.ma5 == s_s.ma5 and p_s.ma20 == s_s.ma20 and p_s.z == s_s.z and p_s.verdict == s_s.verdict,
+          f"full={p_s} vs sliced={s_s}")
+    check("历史简报不受未来脏 OHLC 阻断", part.blocked == sliced.blocked == False,
+          f"part.blocked={part.blocked}")
+    check("历史简报不受未来盘中 bar 污染", part.intraday == sliced.intraday == False,
+          f"part.intraday={part.intraday}")
+    check("build_brief 只读不写 fact_market_check",
+          conn.execute("SELECT COUNT(*) c FROM fact_market_check").fetchone()["c"] == 0)
+    check("全量简报会发现末日 OHLC 错误", full.blocked is True)
     conn.close()
+    cut_conn.close()
 
 
 # ---------------------------------------------------------------- 7 适配器等价

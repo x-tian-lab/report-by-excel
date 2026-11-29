@@ -37,8 +37,8 @@ FIELD_ALIASES: dict[str, list[str]] = {
     # 一条记录的唯一定位（去重、明细都要它）
     "call_id": [
         "id", "order_id", "record_id", "event_id", "row_id", "item_id",
-        "transaction_id", "payment_id", "review_id", "uuid", "guid", "key",
-        "编号", "单号", "流水号", "记录id", "订单号", "订单编号", "交易号",
+        "transaction_id", "payment_id", "review_id", "call_id", "uuid", "guid", "key",
+        "编号", "单号", "流水号", "记录id", "通话id", "订单号", "订单编号", "交易号",
     ],
     # 说明/名称（项目名、任务名常常藏在这里）
     "task_desc": [
@@ -104,34 +104,53 @@ FIELD_ALIASES: dict[str, list[str]] = {
 }
 
 # 正则补充：命中「像这些结构」的列名（顺序在精确匹配之后）
-# 注意：这里匹配的是**归一化后**的列名（已去掉下划线/空格），所以不要写 "_"
+# 注意：这里匹配的是保留词边界（下划线分隔 + 驼峰拆分）的列名，避免 `at$`/`ts$`/`id$`
+# 误匹配 `amounts`/`format`/`paid`。
 FIELD_PATTERNS: dict[str, list[str]] = {
-    "call_id": [r"^.{2,}id$", r"uuid$", r"(?:key|no)$", r"(?:编号|单号|流水号)$"],
+    "call_id": [
+        r"(?:^|_)id$",
+        r"(?:^|_)uuid$",
+        r"(?:^|_)(?:key|no)$",
+        r"(?:编号|单号|流水号)$",
+    ],
     "date_col": [
         r"^(?:dt|ds)\d*$",
-        r"(?:date|time|timestamp|at|ts)$",
+        r"(?:^|_)(?:date|time|timestamp|at|ts)$",
         r"(?:日期|时间)$",
     ],
-    "result": [r"(?:status|state|result|outcome|conclusion)$", r"(?:状态|结果|结论)$"],
-    "category": [r"(?:category|type|class|label|dimension)$", r"(?:分类|类别|类型)$"],
-    "reason1": [r"(?:reason|cause|issue|problem)$", r"(?:原因|归因)$"],
-    "note": [r"(?:note|comment|remark|memo)s?$", r"(?:备注|说明)$"],
-    "task_desc": [r"(?:name|title|subject|description)$", r"(?:名称|说明|描述)$"],
+    "result": [r"(?:^|_)(?:status|state|result|outcome|conclusion)$", r"(?:状态|结果|结论)$"],
+    "category": [r"(?:^|_)(?:category|type|class|label|dimension)$", r"(?:分类|类别|类型)$"],
+    "reason1": [r"(?:^|_)(?:reason|cause|issue|problem)$", r"(?:原因|归因)$"],
+    "note": [r"(?:^|_)(?:note|comment|remark|memo)s?$", r"(?:备注|说明)$"],
+    "task_desc": [r"(?:^|_)(?:name|title|subject|description)$", r"(?:名称|说明|描述)$"],
 }
 
-# 明显不该被当成业务字段的列（导出里的辅助列）
+# 明显不该被当成业务字段的列（导出里的辅助列；与 normalize_column 输出对齐）
 IGNORED_HINTS = {
-    "", "unnamed: 0", "index", "row", "序号", "列1", "column1",
+    "", "unnamed:0", "index", "row", "序号", "列1", "column1",
 }
 
 
 def normalize_column(name: object) -> str:
-    """列名归一化：全角转半角、去 BOM、小写、去掉空格/下划线/连字符/点。"""
+    """列名归一化：全角转半角、去 BOM/零宽字符、小写、去掉空格/下划线/连字符/点。"""
     s = str(name if name is not None else "")
-    s = unicodedata.normalize("NFKC", s).lstrip("\ufeff")
+    s = unicodedata.normalize("NFKC", s).replace("\ufeff", "").replace("\u200b", "")
     s = s.strip().lower()
     s = re.sub(r"[\s_\-./\\()\[\]{}（）【】]+", "", s)
     s = re.sub(r":\s*$", "", s)
+    return s
+
+
+def _normalize_tokens(name: object) -> str:
+    """保留词边界的列名归一化（驼峰/中英边界/空白/连字符统一转下划线），供正则形态安全匹配。"""
+    s = str(name if name is not None else "")
+    s = unicodedata.normalize("NFKC", s).replace("\ufeff", "").replace("\u200b", "").strip()
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    s = re.sub(r"([\u4e00-\u9fff])([A-Za-z0-9])", r"\1_\2", s)
+    s = re.sub(r"([A-Za-z0-9])([\u4e00-\u9fff])", r"\1_\2", s)
+    s = s.lower()
+    s = re.sub(r"[\s_\-./\\()\[\]{}（）【】]+", "_", s)
+    s = re.sub(r":\s*$", "", s).strip("_")
     return s
 
 
@@ -168,8 +187,10 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
     index = _build_index(overrides)
     explicit = {r: [str(x) for x in (v or [])]
                 for r, v in (overrides or {}).items() if v}
-    norm_map: list[tuple[str, str]] = [(c, normalize_column(c)) for c in columns]
-    usable = [(c, n) for c, n in norm_map if n and n not in IGNORED_HINTS]
+    norm_map: list[tuple[str, str, str]] = [
+        (c, normalize_column(c), _normalize_tokens(c)) for c in columns
+    ]
+    usable = [(c, n, t) for c, n, t in norm_map if n and n not in IGNORED_HINTS]
     used: set[str] = set()
     out: dict[str, dict] = {}
 
@@ -187,7 +208,7 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
         for role, pairs in alias_norm.items():
             if role in out:
                 continue
-            for original, normed in usable:
+            for original, normed, _tok in usable:
                 if original in used:
                     continue
                 for alias, a_norm in pairs:
@@ -197,14 +218,14 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
                 if role in out:
                     break
 
-        # 2) 正则形态
+        # 2) 正则形态（在保留词边界的 _tok 上匹配，防止 amounts/paid 误命中）
         for role, patterns in FIELD_PATTERNS.items():
             if role in out or role not in alias_map:
                 continue
             for pattern in patterns:
                 rx = re.compile(pattern)
-                hit = next(((c, n) for c, n in usable
-                            if c not in used and rx.search(n)), None)
+                hit = next(((c, t) for c, _n, t in usable
+                            if c not in used and rx.search(t)), None)
                 if hit:
                     take(role, hit[0], pattern, "pattern", 0.85)
                     break
@@ -214,17 +235,18 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
             if role in out:
                 continue
             best = None
-            for original, normed in usable:
+            for original, normed, _tok in usable:
                 if original in used or len(normed) < 3:
                     continue
                 for alias, a_norm in pairs:
-                    # 列名侧仍要求 >=3，别名侧放宽到 2：
-                    # 「项目」这种两字别名要能命中「所属项目」
-                    if len(a_norm) < 2:
+                    # 中文两字别名（如「项目」）可子串命中「所属项目」；
+                    # ASCII 别名要求 ≥4 字符，避免 id/ts/dt/ds 误命中 paid/amounts
+                    min_a = 4 if a_norm.isascii() else 2
+                    if len(a_norm) < min_a:
                         continue
                     if a_norm == normed:
                         score = 1.0
-                    elif a_norm in normed or normed in a_norm:
+                    elif a_norm in normed:
                         short, long_ = sorted((len(a_norm), len(normed)))
                         score = 0.80 + 0.15 * (short / max(long_, 1))
                     else:
@@ -239,7 +261,7 @@ def resolve_fields(columns: list[str], overrides: dict[str, list[str]] | None = 
             if role in out:
                 continue
             best = None
-            for original, normed in usable:
+            for original, normed, _tok in usable:
                 if original in used or len(normed) < 4:
                     continue
                 for alias, a_norm in pairs:
